@@ -6,12 +6,30 @@ public sealed class KnowledgeCommandTests
     [InlineData("run-knowledge")]
     [InlineData("create-knowledge-index")]
     [InlineData("test-knowledge-search")]
+    [InlineData("register-knowledge-api")]
+    [InlineData("configure-search-knowledge")]
+    [InlineData("publish-search-connector")]
+    [InlineData("test-search-knowledge")]
+    [InlineData("enable-connector-obo")]
+    [InlineData("convert-connector-obo")]
+    [InlineData("share-connector")]
     public async Task CommandsHaveExplicitHelp(string command)
     {
         var output = new StringWriter();
         var app = new CliApplication(new(output, TextWriter.Null, new ProcessRunner(), new HttpClient()));
         Assert.Equal(0, await app.RunAsync([command, "--help"], default));
         Assert.Contains(command, output.ToString());
+    }
+
+    [Fact]
+    public async Task PublishSearchConnectorRequiresExplicitEnvironmentIdAndUrl()
+    {
+        var output = new StringWriter();
+        var app = new CliApplication(new(output, TextWriter.Null, new ProcessRunner(), new HttpClient()));
+        Assert.Equal(0, await app.RunAsync(["publish-search-connector", "--help"], default));
+        Assert.Contains("--environment-id <guid>", output.ToString());
+        Assert.Contains("--display-name <name>", output.ToString());
+        Assert.Contains("--existing-connector-name", output.ToString());
     }
 
     [Theory]

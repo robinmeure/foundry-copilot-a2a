@@ -72,6 +72,14 @@ internal sealed class CliApplication(CliContext context)
                 "run-knowledge" => await KnowledgeCommands.RunAsync(context, commandArguments, cancellationToken),
                 "create-knowledge-index" => await KnowledgeCommands.CreateIndexAsync(context, commandArguments, cancellationToken),
                 "test-knowledge-search" => await KnowledgeCommands.TestSearchAsync(context, commandArguments, cancellationToken),
+                "register-knowledge-api" => await EntraCommands.RegisterKnowledgeApiAsync(context, commandArguments, cancellationToken),
+                "grant-knowledge-consent" => await EntraCommands.GrantKnowledgeConsentAsync(context, commandArguments, cancellationToken),
+                "enable-connector-obo" => await EntraCommands.EnableConnectorOboAsync(context, commandArguments, cancellationToken),
+                "convert-connector-obo" => await ConnectorOboCommands.ConvertAsync(context, commandArguments, cancellationToken),
+                "share-connector" => await ConnectorOboCommands.ShareAsync(context, commandArguments, cancellationToken),
+                "configure-search-knowledge" => await SearchKnowledgeCommands.ConfigureAsync(context, commandArguments, cancellationToken),
+                "publish-search-connector" => await SearchKnowledgeCommands.PublishAsync(context, commandArguments, cancellationToken),
+                "test-search-knowledge" => await SearchKnowledgeCommands.TestAsync(context, commandArguments, cancellationToken),
                 "new-skill" => await SkillCommands.NewAsync(context, commandArguments, cancellationToken),
                 "validate-skills" => await SkillCommands.ValidateAsync(context, commandArguments, cancellationToken),
                 "start-tunnel" => await RuntimeCommands.StartTunnelAsync(
@@ -182,6 +190,22 @@ internal sealed class CliApplication(CliContext context)
                             Preview or create the RAG Search index; never replace an existing index.
               test-knowledge-search
                             Replay a read-only Search JSON request and report upstream validation errors.
+              register-knowledge-api
+                            Create an isolated read-only OAuth audience for Search knowledge.
+              grant-knowledge-consent
+                            Retry admin consent for a client requesting only the knowledge API scope.
+              enable-connector-obo
+                            Prepare a connector OAuth client for Copilot Studio on-behalf-of login.
+              convert-connector-obo
+                            Convert an A2A wizard connector to single-auth Entra ID on-behalf-of login.
+              share-connector
+                            Let a user or group view a custom connector, so on-behalf-of connections are silent.
+              configure-search-knowledge
+                            Preview or publish a read-only enhanced Search API in existing APIM.
+              publish-search-connector
+                            Create a Power Platform enhanced connector and register its OAuth callback.
+              test-search-knowledge
+                            Verify OAuth and enhanced knowledge discovery/query through APIM.
               new-skill     Scaffold a Knowledge API skill folder for an APIM agent, Search index or Graph source.
               validate-skills
                             Validate the Knowledge API skill folders without starting the API.
@@ -221,6 +245,80 @@ internal sealed class CliApplication(CliContext context)
                 "create-knowledge-index --endpoint <https-search-root> [--index asrlocalrag] [--dimensions 3072] [--apply]",
             "test-knowledge-search" =>
                 "test-knowledge-search --endpoint <https-search-root> [--index kamervragen-openai] --request-file <json-path>",
+            "register-knowledge-api" =>
+                "register-knowledge-api --display-name <name> [--preauthorize-azure-cli] [--resume-client-id <incomplete-app-id>]",
+            "grant-knowledge-consent" =>
+                "grant-knowledge-consent --api-client-id <id> --oauth-client-id <id>",
+            "enable-connector-obo" =>
+                """
+                enable-connector-obo --client-id <connector-oauth-client-id>
+
+                Prepares an existing single-tenant connector OAuth client for Copilot Studio
+                on-behalf-of login: exposes api://<client-id>/access_as_user (keeping existing
+                scopes and identifier URIs) and preauthorizes the Azure API Connections service
+                principal on it. The client must already hold an admin-consented delegated API
+                permission. Idempotent; creates no credential. Then republish the connector with
+                publish-search-connector --on-behalf-of-login, or convert an A2A connector with
+                convert-connector-obo.
+                """,
+            "convert-connector-obo" =>
+                """
+                convert-connector-obo --environment-id <guid> --tenant-id <guid>
+                    (--connector-name <shared_...> | --display-name <exact-connector-name>)
+
+                Converts a connector generated by the Copilot Studio A2A wizard (generic OAuth 2.0)
+                to Microsoft Entra ID with on-behalf-of login through the Power Platform API, so
+                Copilot Studio creates each user's connection silently. Keeps the wizard's client ID
+                and scope, takes the resource from the api://<backend>/<scope> scope, and removes the
+                wizard's client-credentials security definition so the connector has one
+                authentication type. Use it instead of the Power Apps Security tab, which keeps that
+                definition as a second connection parameter set. Rotates the connector's own
+                six-month credential, registers its OAuth callback, and verifies the Power Platform
+                and Dataverse definitions. Run enable-connector-obo for the client first.
+                """,
+            "share-connector" =>
+                """
+                share-connector --environment-id <guid>
+                    (--connector-name <shared_...> | --display-name <exact-connector-name>)
+                    --principal-id <entra-object-id> [--principal-type User|Group]
+
+                Gives a user or group view-only access to a custom connector. Copilot Studio creates a
+                user's on-behalf-of connection silently only when the user can view the connector;
+                otherwise the user gets a "Connect your account" card. Solution connectors are shared
+                as Dataverse read access (a group needs an existing Microsoft Entra group team);
+                environment connectors get the CanView role. Verifies the resulting access.
+                """,
+            "test-search-knowledge" =>
+                "test-search-knowledge --gateway-url <https-apim-api-base> --api-client-id <id> --index <index>",
+            "configure-search-knowledge" =>
+                """
+                configure-search-knowledge --subscription-id <id> --resource-group <apim-rg> --service-name <apim>
+                    --search-resource-group <search-rg> --search-service <search> --index <index>
+                    --fields <comma-separated-scalar-fields> [--citation-field <public-url-field>] --tenant-id <id>
+                    --api-client-id <id> --oauth-client-id <id> --output-directory <new-directory>
+                    [--api-id kamervragen-knowledge] [--apply] [--update-policies]
+
+                Preview by default. Creates only an absent API and never modifies the Search index.
+                --update-policies upserts the operations and policies of an API this command created; it exports
+                connector files only when --output-directory is given.
+                --citation-field exposes a string field of public HTTPS document links as the citation URL.
+                Grants APIM's existing system identity Search Index Data Reader at Search service scope.
+                Exports secretless enhanced connector files. Requires semantic configuration named 'semantic'.
+                """,
+            "publish-search-connector" =>
+                """
+                publish-search-connector --directory <export-directory> --environment-id <guid>
+                    [--display-name <name>] [--existing-connector-name <power-apps-resource-name>]
+                    [--on-behalf-of-login]
+
+                Publishes through the Power Platform resource provider, generates a six-month
+                OAuth credential, verifies federatedKnowledgeSource metadata, and registers its
+                per-connector callback. Requires Azure CLI sign-in and an existing confidential
+                OAuth client with admin-consented API scope. Never prints or writes the credential.
+                --on-behalf-of-login lets Copilot Studio create each user's connection from their
+                sign-in; run enable-connector-obo for the OAuth client first. Without the flag the
+                connector is saved with on-behalf-of login disabled.
+                """,
             "new-skill" =>
                 """
                 new-skill --connector apim-a2a|azure-ai-search|graph|office-documents --name <skill-name> --description <text>
@@ -309,7 +407,7 @@ internal sealed class CliApplication(CliContext context)
                 """
                 register-oauth-client --api-client-id <api-application-id>
                                       --display-name <name>
-                                      [--owner-object-id <object-id>]
+                                      [--owner-object-id <object-id>] [--admin-consent]
 
                 Creates a single-tenant confidential OAuth client, grants access to the API's
                 access_as_user scope, and creates its service principal. It intentionally creates

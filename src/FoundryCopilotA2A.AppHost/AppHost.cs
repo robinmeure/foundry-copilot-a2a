@@ -195,6 +195,8 @@ if (useLiveBackend)
         builder.AddParameter("copilot-studio-tweede-kamer-classic-direct-connect-url", secret: true);
     var aiSearchVragenDirectConnectUrl =
         builder.AddParameter("copilot-studio-ai-search-vragen-direct-connect-url", secret: true);
+    var agentAiSearchVragenDirectConnectUrl =
+        builder.AddParameter("copilot-studio-agent-ai-search-vragen-direct-connect-url", secret: true);
     var orchestratorDirectConnectUrl =
         builder.AddParameter("copilot-studio-orchestrator-direct-connect-url", secret: true);
     var authority = builder.AddParameter("authentication-authority");
@@ -250,6 +252,14 @@ if (useLiveBackend)
         .WithEnvironment(
             "CopilotStudio__Agents__ai-search-vragen__DirectConnectUrl",
             aiSearchVragenDirectConnectUrl);
+
+    adapter
+        .WithEnvironment(
+            "CopilotStudio__Agents__agent-ai-search-vragen__DisplayName",
+            "Agent AI Search Vragen")
+        .WithEnvironment(
+            "CopilotStudio__Agents__agent-ai-search-vragen__DirectConnectUrl",
+            agentAiSearchVragenDirectConnectUrl);
 
     adapter
         .WithEnvironment(

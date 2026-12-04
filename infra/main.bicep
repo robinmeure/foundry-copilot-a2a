@@ -53,6 +53,10 @@ param reverserNewDirectConnectUrl string
 param aiSearchVragenDirectConnectUrl string
 
 @secure()
+@description('Direct-connect URL for the Agent AI Search Vragen Copilot Studio agent (custom knowledge topic).')
+param agentAiSearchVragenDirectConnectUrl string
+
+@secure()
 @description('Direct-connect URL for the Orchestrator Copilot Studio agent.')
 param orchestratorDirectConnectUrl string
 
@@ -161,6 +165,7 @@ module adapterSecrets 'modules/adapter-secrets.bicep' = {
     reverserClassicDirectConnectUrl: reverserClassicDirectConnectUrl
     reverserNewDirectConnectUrl: reverserNewDirectConnectUrl
     aiSearchVragenDirectConnectUrl: aiSearchVragenDirectConnectUrl
+    agentAiSearchVragenDirectConnectUrl: agentAiSearchVragenDirectConnectUrl
     orchestratorDirectConnectUrl: orchestratorDirectConnectUrl
   }
 }

@@ -388,8 +388,16 @@ interactive sign-in once.
 The result was reproduced in a second, independent run with a new connector app
 registration, a new connected agent, and a new connector, following the setup
 below. The first run converted the connector with `pac connector update`. The
-second used the Power Apps Security tab, which is simpler and is the procedure
-in step 6.
+second used the Power Apps Security tab.
+
+A third run (December 2026) didn't get silent connections until the custom
+connector was shared with the user (setup step 10). Without sharing, a new user got
+the connection card "<connector> — Connect your account, then select Continue",
+and its **Connect** link failed with "Connector information unavailable". After
+`share-connector`, Copilot Studio created the user's connection with no card, on
+the A2A connector and on the specialist's own on-behalf-of connector. That run also
+found that the A2A wizard now emits a second, client-credentials security
+definition, so step 6 converts with `convert-connector-obo`.
 
 #### Tested flow
 
@@ -486,10 +494,14 @@ connection.
       `AADSTS7000215: Invalid client secret provided` later.
 
    Keep the value only until step 6 finishes. Don't store it in the repository,
-   user secrets, scripts, tickets, or chat. It's entered in exactly two places:
+   user secrets, scripts, tickets, or chat. With the Power Apps procedure in
+   step 6, it's entered in exactly two places:
    the connected-agent form in step 5, and the Power Apps Security tab in step 6,
-   which requires it again when the identity provider changes. To rotate the
-   secret later, add a new one, paste it into the Security tab with the step 6
+   which requires it again when the identity provider changes. With
+   `convert-connector-obo` in step 6, skip this step: the command creates and
+   rotates the connector's own secret, and step 5 only needs a placeholder. To rotate the
+   secret later, rerun `convert-connector-obo`; with the Power Apps procedure, add a new
+   one, paste it into the Security tab with the step 6
    procedure, and then
    delete the old one. Existing user connections keep working, because the
    secret belongs to the connector, not to each connection.
@@ -534,10 +546,33 @@ connection.
    generated in step 6. The connector is solution-aware and belongs to the
    orchestrator's environment.
 
-6. **Convert the connector to Microsoft Entra ID with on-behalf-of login in
-   Power Apps.** This is the procedure from the Learn article's
+6. **Convert the connector to Microsoft Entra ID with on-behalf-of login.** Use the
+   CLI:
+
+   ```powershell
+   dotnet run --project .\src\FoundryCopilotA2A.Cli -- convert-connector-obo `
+     --environment-id <environment-id> --tenant-id <tenant-id> `
+     --display-name "<Specialist> OBO"
+   ```
+
+   The command applies the settings in the table below through the Power Platform
+   API. It keeps the wizard's client ID and scope, and takes the **Resource URL** from
+   the `api://<backend-client-id>/access_as_user` scope. It also gives the connector its
+   own six-month secret, registers the redirect URL (step 8), and checks the Power
+   Platform and Dataverse definitions (step 7).
+
+   It also removes the `oAuthClientCredentials` security definition that the A2A
+   wizard has emitted since late 2026. The connectors in the earlier validation runs
+   didn't have it. The Power Apps Security tab turns it into a second, hidden
+   **Service Principal Connection** authentication type, which the connector's
+   Dataverse solution record keeps for good: Dataverse rejects updates to it, and
+   correcting the Power Platform definition alone leaves the two copies inconsistent.
+   The command refuses a connector that already has two authentication types.
+   Recreate the connected agent instead.
+
+   To convert in Power Apps instead, follow the Learn article's
    **Configure Power Apps authentication settings for your custom connector**,
-   applied to the connector that step 5 generated.
+   applied to the connector that step 5 generated:
 
    1. Open [Power Apps](https://make.powerapps.com), select the orchestrator's
       environment, and open **Custom connectors** (**More** > **Discover all**
@@ -635,13 +670,26 @@ connection.
    specialist so the orchestrator can't route to it, and **Publish** the
    orchestrator.
 
-10. **Share the agents.** Share the orchestrator, and each Copilot Studio
+10. **Share the agents and the connectors.** Share the orchestrator, and each Copilot Studio
     specialist that the adapter invokes as the user, with the target users or a
     security group, with permission to use rather than edit the agent. Otherwise
     the channel answers "You don't have access to talk to this bot, contact the
-    owner." The Learn article also recommends sharing the custom connector with
-    end users (**Can view**). The validation runs succeeded without doing so,
-    but share it if users get connector permission errors.
+    owner."
+
+    Also give the same users view access to the OBO custom connector, and to every
+    on-behalf-of connector that a specialist calls with end-user credentials. The
+    Learn article requires this, and since December 2026 silent connection creation
+    depends on it. Without it, each user gets a "Connect your account" card (see
+    the troubleshooting table below):
+
+    ```powershell
+    dotnet run --project .\src\FoundryCopilotA2A.Cli -- share-connector `
+      --environment-id <environment-id> --display-name "<Specialist> OBO" `
+      --principal-id <entra-user-or-group-object-id> --principal-type Group
+    ```
+
+    For a group, a solution connector (like the one the A2A wizard creates) needs an
+    existing Microsoft Entra group team in the environment's Dataverse.
 
 ##### Alternative: convert with `pac connector update`
 
@@ -679,7 +727,9 @@ silent connection creation.
    invoke it.
 2. Expect an answer with no sign-in card and no connection-manager link.
 3. In the orchestrator's connection manager for that user, the OBO connection
-   shows **Connected** without the user having selected **Connect**.
+   shows **Connected** without the user having selected **Connect**. An
+   administrator can confirm the same from the environment's connections for the
+   connector: a `shared-…` connection created by the test user.
 4. In the adapter traces, one orchestrator run
    (`POST /a2a/copilot-studio`) contains a child
    `POST /a2a-agents/<agent-id>/a2a` span with `execute_tool <specialist>` and a
@@ -698,6 +748,9 @@ silent connection creation.
 | "I couldn't connect. Open connection manager to verify your credentials." and the connection shows **Not Connected** | The connector app has no tenant-wide admin consent to the backend scope, so the silent exchange fails | Grant admin consent (setup step 3) and retry in a new conversation |
 | `AADSTS65001` in adapter logs | The backend's own grant to Power Platform `CopilotStudio.Copilots.Invoke` is missing | Grant admin consent on the backend registration |
 | A sign-in card appears for the specialist | The connected agent still uses the generic OAuth 2.0 connector, or the conversion was reverted | Disable the old connected agent; re-download the connector and check step 7 |
+| "&lt;connector&gt; — Connect your account, then select Continue" for a new user, although the connector uses on-behalf-of login; its **Connect** link shows "Connector information unavailable" | The user can't view the custom connector, so Copilot Studio doesn't create the connection | `share-connector` for the user or their group (setup step 10), on the A2A connector and on any on-behalf-of connector the specialist calls |
+| `convert-connector-obo` reports more than one authentication type | The connector was converted in the Power Apps Security tab, which kept the wizard's client-credentials definition as a second authentication type | Recreate the connected agent and convert the new connector with the CLI |
+| Creating a connection fails with `ParameterNotDefined: Parameter 'token' is not allowed on the connection` | The connector's Power Platform definition and its Dataverse solution record list different authentication types | Recreate the connected agent and convert with `convert-connector-obo` |
 | Download shows `identityProvider: oauth2` again after a Power Apps save | The editor loaded the generic OAuth 2.0 definition (for example a stale page after `pac connector update`) and **Update connector** wrote it back | Reload the page, redo setup step 6, and re-verify with step 7 |
 | `ResourceUri` in the download names the connector app, or the specialist call fails with `401` from APIM although the connection is **Connected** | **Resource URL** was set to `api://<connector-app-client-id>` instead of the backend's, so tokens get the wrong audience | Set **Resource URL** to `api://<backend-client-id>` (setup step 6) and check `ResourceUri` (step 7) |
 
@@ -707,8 +760,10 @@ silent connection creation.
   ID or on-behalf-of login. A product update, or saving the connected agent from
   that UI, can revert the connector to generic OAuth 2.0. Recheck with
   `pac connector download` after changes.
-- **Secret management.** Rotate the connector app secret in Entra ID and then in
-  Power Apps (**Custom connectors** > **Security**), not through `pac`. Consider
+- **Secret management.** For a connector converted with `convert-connector-obo`,
+  rotate the secret by rerunning that command, and don't save the connector from the
+  Power Apps Security tab. For a connector converted in Power Apps, rotate in Entra ID
+  and then in **Custom connectors** > **Security**. Never rotate through `pac`. Consider
   the secret another confidential credential with its own expiry monitoring.
 - **Per environment.** The connector, its redirect URL, and user connections are
   environment-scoped. Repeat steps 5 to 9 in each Power Platform environment.

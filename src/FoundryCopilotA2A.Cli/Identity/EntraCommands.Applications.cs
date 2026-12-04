@@ -363,7 +363,7 @@ internal static partial class EntraCommands
         CancellationToken cancellationToken)
     {
         arguments.EnsureOnly(
-            "api-client-id", "display-name", "owner-object-id", "help");
+            "api-client-id", "display-name", "owner-object-id", "admin-consent", "help");
 
         var apiClientId = RequireGuid(arguments, "api-client-id");
         var displayName = arguments.Require("display-name");
@@ -423,6 +423,13 @@ internal static partial class EntraCommands
                     "--id", clientId,
                     "--only-show-errors"),
                 cancellationToken);
+
+            if (arguments.Flag("admin-consent"))
+            {
+                await AzAsync(context, cancellationToken, "ad", "app", "permission", "admin-consent",
+                    "--id", clientId, "--only-show-errors");
+                context.Out.WriteLine("Granted administrator consent to the client's delegated API permission.");
+            }
 
             context.Out.WriteLine();
             context.Out.WriteLine("OAuth client created without a credential or redirect URI.");

@@ -19,6 +19,9 @@ param reverserNewDirectConnectUrl string
 param aiSearchVragenDirectConnectUrl string
 
 @secure()
+param agentAiSearchVragenDirectConnectUrl string
+
+@secure()
 param orchestratorDirectConnectUrl string
 
 resource keyVault 'Microsoft.KeyVault/vaults@2024-11-01' existing = {
@@ -67,6 +70,15 @@ resource aiSearchVragenUrl 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = {
   properties: {
     contentType: 'Copilot Studio direct-connect URL'
     value: aiSearchVragenDirectConnectUrl
+  }
+}
+
+resource agentAiSearchVragenUrl 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = {
+  parent: keyVault
+  name: 'agent-ai-search-vragen-direct-connect-url'
+  properties: {
+    contentType: 'Copilot Studio direct-connect URL'
+    value: agentAiSearchVragenDirectConnectUrl
   }
 }
 

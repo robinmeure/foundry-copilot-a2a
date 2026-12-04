@@ -1,0 +1,170 @@
+using System.Text.Json.Nodes;
+
+namespace FoundryCopilotA2A.Cli;
+
+internal static partial class EntraCommands
+{
+    public static async Task<int> GrantKnowledgeConsentAsync(CliContext context, CommandArguments args, CancellationToken ct)
+    {
+        args.EnsureOnly("api-client-id", "oauth-client-id", "help");
+        var apiId = RequireGuid(args, "api-client-id");
+        var clientId = RequireGuid(args, "oauth-client-id");
+        var scopeId = await ResolveAccessAsUserScopeIdAsync(context, apiId, ct);
+        var result = await AzAsync(context, ct, "ad", "app", "show", "--id", clientId, "-o", "json");
+        var app = JsonNode.Parse(result.StandardOutput)!;
+        var access = app["requiredResourceAccess"]!.AsArray();
+        if (app["signInAudience"]!.GetValue<string>() != "AzureADMyOrg" || access.Count != 1 ||
+            access[0]?["resourceAppId"]?.GetValue<string>() != apiId ||
+            access[0]?["resourceAccess"]?.AsArray().Count != 1 ||
+            access[0]?["resourceAccess"]?[0]?["id"]?.GetValue<string>() != scopeId ||
+            access[0]?["resourceAccess"]?[0]?["type"]?.GetValue<string>() != "Scope")
+            throw new CliException("Consent is allowed only for a single-tenant client requesting just this API's delegated scope.");
+        await AzAsync(context, ct, "ad", "app", "permission", "admin-consent", "--id", clientId, "--only-show-errors");
+        context.Out.WriteLine("Granted consent for only the dedicated knowledge API scope.");
+        return 0;
+    }
+
+    public static async Task<int> RegisterKnowledgeApiAsync(CliContext context, CommandArguments args, CancellationToken ct)
+    {
+        args.EnsureOnly("display-name", "preauthorize-azure-cli", "resume-client-id", "help");
+        var name = args.Require("display-name");
+        var existing = await AzAsync(context, ct, "ad", "app", "list", "--display-name", name, "--query", "[].appId", "-o", "tsv");
+        var resume = args.Optional("resume-client-id");
+        if (!string.IsNullOrWhiteSpace(existing.StandardOutput) && resume != existing.StandardOutput.Trim())
+            throw new CliException("An application with this name already exists. Refusing to duplicate it.");
+        if (resume is not null && (!Guid.TryParse(resume, out _) || resume != existing.StandardOutput.Trim()))
+            throw new CliException("--resume-client-id must identify the existing application with this exact display name.");
+        var clientId = resume ?? (await AzAsync(context, ct, "ad", "app", "create", "--display-name", name,
+            "--sign-in-audience", "AzureADMyOrg", "--query", "appId", "-o", "tsv")).StandardOutput.Trim();
+        var scopeId = Guid.NewGuid().ToString();
+        context.Out.WriteLine($"Created knowledge API registration {clientId}.");
+        var api = new JsonObject
+        {
+            ["requestedAccessTokenVersion"] = 2,
+            ["oauth2PermissionScopes"] = new JsonArray(new JsonObject
+            {
+                ["id"] = scopeId, ["value"] = "access_as_user", ["type"] = "Admin", ["isEnabled"] = true,
+                ["adminConsentDisplayName"] = "Read parliamentary knowledge",
+                ["adminConsentDescription"] = "Read the parliamentary Search index through API Management as the signed-in user."
+            })
+        };
+        var patch = new JsonObject
+        {
+            ["identifierUris"] = new JsonArray($"api://{clientId}"), ["api"] = api
+        };
+        var token = await SearchKnowledgeCommands.TokenAsync(context, "https://graph.microsoft.com", ct);
+        var url = $"https://graph.microsoft.com/v1.0/applications(appId='{clientId}')";
+        if (resume is not null)
+        {
+            var incomplete = (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, url, null, ct))!;
+            if (incomplete["api"]?["oauth2PermissionScopes"]?.AsArray().Count > 0 ||
+                incomplete["identifierUris"]?.AsArray().Count > 0 ||
+                incomplete["signInAudience"]?.GetValue<string>() != "AzureADMyOrg")
+                throw new CliException("Only an incomplete single-tenant registration with no audience or scopes can be resumed.");
+        }
+        await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Patch, url, patch, ct);
+        if (args.Flag("preauthorize-azure-cli"))
+            await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Patch, url,
+                new JsonObject
+                {
+                    ["api"] = new JsonObject
+                    {
+                        ["preAuthorizedApplications"] = new JsonArray(new JsonObject
+                        {
+                            ["appId"] = SearchKnowledgeContract.AzureCliClientId,
+                            ["delegatedPermissionIds"] = new JsonArray(scopeId)
+                        })
+                    }
+                }, ct);
+        await AzAsync(context, ct, "ad", "sp", "create", "--id", clientId, "--output", "none");
+        var saved = (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, url, null, ct))!;
+        if (saved["api"]?["oauth2PermissionScopes"]?.AsArray().Any(s => s?["id"]?.GetValue<string>() == scopeId) != true)
+            throw new CliException($"Scope verification failed. Registration {clientId} remains for inspection.");
+        context.Out.WriteLine($"Verified API audience api://{clientId}; scope access_as_user. No secret or public-client flow was created.");
+        return 0;
+    }
+
+    // Microsoft's Azure API Connections service obtains tokens for an on-behalf-of connector client.
+    internal const string AzureApiConnectionsClientId = "fe053c5f-3692-4f14-aef2-ee34fc081cae";
+
+    public static async Task<int> EnableConnectorOboAsync(CliContext context, CommandArguments args, CancellationToken ct)
+    {
+        args.EnsureOnly("client-id", "help");
+        var clientId = RequireGuid(args, "client-id");
+        var token = await SearchKnowledgeCommands.TokenAsync(context, "https://graph.microsoft.com", ct);
+        var url = $"https://graph.microsoft.com/v1.0/applications(appId='{clientId}')";
+        var app = (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, url, null, ct))!;
+        if (app["signInAudience"]?.GetValue<string>() != "AzureADMyOrg")
+            throw new CliException("On-behalf-of login is configured only for a single-tenant connector client.");
+        if (app["requiredResourceAccess"]?.AsArray().Any(r => r?["resourceAccess"]?.AsArray()
+                .Any(a => a?["type"]?.GetValue<string>() == "Scope") == true) != true)
+            throw new CliException("The connector client has no delegated API permission to exchange the user's token for.");
+        if (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get,
+                $"https://graph.microsoft.com/v1.0/servicePrincipals(appId='{AzureApiConnectionsClientId}')?$select=id",
+                null, ct, allowMissing: true) is null)
+            throw new CliException(
+                $"The Azure API Connections service principal ({AzureApiConnectionsClientId}) is not provisioned in this tenant. " +
+                "A tenant administrator must provision it first: " +
+                "https://learn.microsoft.com/power-apps/maker/canvas-apps/add-manage-connections");
+
+        var patch = BuildOnBehalfOfScopePatch(app, clientId, Guid.NewGuid().ToString());
+        if (patch is not null)
+        {
+            await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Patch, url, patch, ct);
+            context.Out.WriteLine($"Exposed api://{clientId}/access_as_user on the connector client.");
+            // Graph rejects preauthorizing a scope that is not yet readable.
+            for (var attempt = 0; attempt < 12 && OnBehalfOfScopeId(
+                     (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, url, null, ct))!) is null; attempt++)
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+        }
+        await PreauthorizeClientAsync(context,
+            CommandArguments.Parse(["--api-client-id", clientId, "--client-id", AzureApiConnectionsClientId]), ct);
+        var saved = (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, url, null, ct))!;
+        if (!IsOnBehalfOfReady(saved, clientId))
+            throw new CliException("On-behalf-of verification failed; inspect the connector client's exposed API.");
+        context.Out.WriteLine("Verified: Azure API Connections can obtain connector tokens for signed-in users.");
+        context.Out.WriteLine("Next: republish the connector with publish-search-connector --on-behalf-of-login.");
+        return 0;
+    }
+
+    internal static JsonObject? BuildOnBehalfOfScopePatch(JsonNode app, string clientId, string scopeId)
+    {
+        var uri = $"api://{clientId}";
+        var uris = app["identifierUris"]?.AsArray().Select(u => u!.GetValue<string>()).ToList() ?? [];
+        var scopes = app["api"]?["oauth2PermissionScopes"]?.AsArray() ?? [];
+        if (scopes.Any(s => s?["value"]?.GetValue<string>() == "access_as_user") && OnBehalfOfScopeId(app) is null)
+            throw new CliException("The connector client has a disabled access_as_user scope. Enable or remove it first.");
+        var patch = new JsonObject();
+        if (!uris.Contains(uri, StringComparer.OrdinalIgnoreCase))
+            patch["identifierUris"] = new JsonArray([.. uris.Append(uri).Select(u => (JsonNode)u)]);
+        if (OnBehalfOfScopeId(app) is null)
+        {
+            // Graph replaces the whole collection, so every existing scope is kept unchanged.
+            var all = scopes.DeepClone().AsArray();
+            all.Add(new JsonObject
+            {
+                ["id"] = scopeId, ["value"] = "access_as_user", ["type"] = "User", ["isEnabled"] = true,
+                ["adminConsentDisplayName"] = "Allow Azure API Connections to obtain tokens on behalf of users",
+                ["adminConsentDescription"] = "Allows the Azure API Connections service to obtain connector tokens on behalf of the signed-in user.",
+                ["userConsentDisplayName"] = "Allow the connector to act on your behalf",
+                ["userConsentDescription"] = "Allows the connector to call its API on your behalf."
+            });
+            patch["api"] = new JsonObject { ["oauth2PermissionScopes"] = all };
+        }
+        return patch.Count == 0 ? null : patch;
+    }
+
+    internal static string? OnBehalfOfScopeId(JsonNode app) =>
+        app["api"]?["oauth2PermissionScopes"]?.AsArray()
+            .FirstOrDefault(s => s?["value"]?.GetValue<string>() == "access_as_user" &&
+                                 s?["isEnabled"]?.GetValue<bool>() == true)?["id"]?.GetValue<string>();
+
+    internal static bool IsOnBehalfOfReady(JsonNode app, string clientId) =>
+        OnBehalfOfScopeId(app) is { } scopeId &&
+        app["identifierUris"]?.AsArray().Any(u => string.Equals(
+            u?.GetValue<string>(), $"api://{clientId}", StringComparison.OrdinalIgnoreCase)) == true &&
+        app["api"]?["preAuthorizedApplications"]?.AsArray().Any(p =>
+            string.Equals(p?["appId"]?.GetValue<string>(), AzureApiConnectionsClientId, StringComparison.OrdinalIgnoreCase) &&
+            p?["delegatedPermissionIds"]?.AsArray().Any(id => string.Equals(
+                id?.GetValue<string>(), scopeId, StringComparison.OrdinalIgnoreCase)) == true) == true;
+}

@@ -47,6 +47,9 @@
     "aiSearchVragenDirectConnectUrl": {
       "value": "https://example/x"
     },
+    "agentAiSearchVragenDirectConnectUrl": {
+      "value": "https://example/x"
+    },
     "orchestratorDirectConnectUrl": {
       "value": "https://example/x"
     },
@@ -57,7 +60,8 @@
     },
     "specialistAgentIds": {
       "value": [
-        "ai-search-vragen"
+        "ai-search-vragen",
+        "agent-ai-search-vragen"
       ]
     },
     "appServicePlanSku": {
