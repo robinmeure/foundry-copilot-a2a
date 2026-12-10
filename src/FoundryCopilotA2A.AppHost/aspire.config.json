@@ -1,5 +1,13 @@
 {
+  "configSource": {
+    "optOut": true,
+    "repository": "",
+    "path": ""
+  },
   "appHost": {
     "path": "FoundryCopilotA2A.AppHost.csproj"
+  },
+  "sdk": {
+    "version": "17.0.0"
   }
 }

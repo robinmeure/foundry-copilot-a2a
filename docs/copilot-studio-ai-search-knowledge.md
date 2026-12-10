@@ -12,6 +12,63 @@ The measurements come from one development environment and a single Dutch questi
 index. Treat them as indicative, not as a benchmark. The CLI reference for every command
 used here is in the [operational CLI README](../src/FoundryCopilotA2A.Cli/README.md#search-as-a-power-platform-knowledge-connector-preview).
 
+## From Orchestrator Chat to the Kamervragen index
+
+This is the **API Hub frontend + per-agent A2A callback + Search documents** path.
+The dev registration display names and their declared permissions below were checked in
+Entra on 2026-12-10. This is a configuration map, not a trace of a particular request.
+The three APIM visits use **different policies and token audiences**; they are not
+three exchanges performed by the same app.
+
+| Hop | Who acts, and what is called | Access token presented to the destination |
+| --- | --- | --- |
+| 1. Browser -> APIM `/hub` | The signed-in user opens Orchestrator Chat. MSAL authenticates as `fca2a-dev-frontend-spa` (authorization code + PKCE, SPA redirect URI, no secret) and requests the **hub** scope. | Audience: `fca2a-dev-hub-api`; delegated `access_as_user`. The browser never needs a Power Platform or Search token. |
+| 2. APIM hub -> entry handler | APIM validates the hub token. Acting as `fca2a-dev-hub-api`, it exchanges that user assertion on behalf of the user (OBO) for a handler token and forwards the request. APIM's managed identity authenticates the hub through a federated credential; it does not replace the user. | Audience: `fca2a-dev-handler-api`; client: hub; delegated `access_as_user`. |
+| 3. Entry handler -> Copilot Studio orchestrator | The handler validates its token. Acting as `fca2a-dev-handler-api`, it performs OBO for `https://api.powerplatform.com/.default` and calls the orchestrator's Direct Connect endpoint. | Audience: Power Platform API; delegated `CopilotStudio.Copilots.Invoke`, same user. The endpoint selects the bot; the bot name is not an OAuth audience. |
+| 4. Orchestrator -> Vragen A2A connection -> per-agent APIM route | If the orchestrator selects the Vragen specialist, **Azure API Connections** first obtains a user token for `fca2a-dev-agent-ai-search-vragen-obo-connector`. That confidential connector client exchanges it OBO for the **specialist adapter** scope, then calls `/<api-path>/a2a-agents/<agent-id>/a2a`. | First audience: the A2A connector. Token reaching APIM: audience **`Copilot`**, client **Vragen OBO connector**, delegated `access_as_user`. This is a new per-user connection, not the browser token. |
+| 5. Per-agent APIM route -> specialist adapter -> Vragen agent | Unlike the hub in hop 2, this APIM policy validates and **forwards the same token**. The specialist adapter validates it, authenticates as the `Copilot` backend registration, performs OBO for Power Platform, and calls the Vragen agent via Direct Connect. | APIM -> adapter: unchanged `Copilot` audience. Adapter -> specialist: Power Platform API audience, delegated `CopilotStudio.Copilots.Invoke`, same user. |
+| 6. Vragen agent -> knowledge connector -> knowledge APIM route | The specialist's knowledge topic invokes **Search documents** with end-user credentials. Azure API Connections gets a user token for `fca2a-dev-kamervragen-knowledge-connector`. This connector exchanges it OBO for the **knowledge API** scope and calls `GET /search`. | First audience: the knowledge connector. Token reaching APIM: audience `fca2a-dev-kamervragen-knowledge-api`, client `fca2a-dev-kamervragen-knowledge-connector`, delegated `access_as_user`. APIM checks tenant, audience, allowed client and scope. |
+| 7. Knowledge APIM route -> Azure AI Search | APIM replaces the delegated token with a token for its **own system-assigned managed identity** and queries the configured index. No connector secret or user token is sent to Search. | Audience: `https://search.azure.com`; principal: APIM, **not the user**. Authorization is Azure RBAC: **Search Index Data Reader** at Search service scope. The route restricts the index; it does not enforce per-user document ACLs. |
+
+Search results return to the specialist topic, which maps content, titles and citation
+URLs into `System.SearchResults`. The specialist's answer returns through the A2A
+callback to the orchestrator, and the orchestrator's reply returns to the browser. The
+reply does not carry downstream access tokens.
+
+### Entra portal checklist for this path
+
+**Expose an API** defines what *incoming* clients may request. **API permissions**
+defines what the registration may request from a *downstream* resource. Each custom
+`access_as_user` below is a different scope: its full name is
+`api://<that-resource-app-client-id>/access_as_user`. The arrows below denote delegated
+permissions, not application permissions. Declaring a permission is not itself consent.
+
+| Registration / identity | Expose an API (inbound) | API permissions / authorization (outbound) |
+| --- | --- | --- |
+| `fca2a-dev-frontend-spa` | None. | Hub -> `access_as_user`. |
+| `fca2a-dev-hub-api` | `access_as_user`; frontend SPA is a preauthorized client. | Handler API -> `access_as_user`. APIM managed identity is the hub's federated credential. |
+| `fca2a-dev-handler-api` | `access_as_user`; preauthorizes the hub. | Power Platform API -> `CopilotStudio.Copilots.Invoke`. The Azure handler uses a federated workload credential. |
+| `fca2a-dev-agent-ai-search-vragen-obo-connector` | Own `access_as_user`; preauthorizes Microsoft **Azure API Connections**. | `Copilot` -> `access_as_user`. Configure this client ID, its credential, callback and OBO login on the orchestrator's A2A connector. |
+| `Copilot` (specialist adapter backend, **not** the Microsoft Power Platform API) | `access_as_user`; preauthorizes the Vragen OBO connector. | Power Platform API -> `CopilotStudio.Copilots.Invoke`. Other declared permissions are not used by this flow. |
+| `fca2a-dev-kamervragen-knowledge-connector` | Own `access_as_user`; preauthorizes **Azure API Connections** for OBO login. | Knowledge API -> `access_as_user`, with admin consent in the documented setup. Its credential and callback belong to the specialist's Power Platform connector. |
+| `fca2a-dev-kamervragen-knowledge-api` | Admin-consent `access_as_user`; the knowledge APIM policy accepts the knowledge connector as a caller. Azure CLI preauthorization is for smoke tests, not runtime. | None. This registration defines the protected resource; it neither performs OBO nor queries Search. |
+| APIM system-assigned managed identity | No customer app registration or delegated scope to expose. | **Search Index Data Reader** via Search **Access control (IAM)**, not the Entra **API permissions** blade. |
+
+Neither bot needs a separate custom *inbound* scope for Direct Connect: both are
+invoked using Microsoft's Power Platform API. In particular,
+`fca2a-dev-orchestrator-oauth-client` being preauthorized on the hub does **not** make
+it the identity that invokes the orchestrator or the client for this Vragen callback.
+If another deployment routes the callback through `/hub` instead of the per-agent
+pass-through policy, its connector must request the hub audience and hop 2 applies
+again. Check the connected agent's endpoint and resource URI before copying grants.
+
+For silent per-user calls, configure the [A2A connection](copilot-studio-a2a-connections.md#tested-flow)
+on the orchestrator and the [knowledge connection](#7-end-user-credentials-and-agent-to-agent-calls)
+on the specialist. Each connector must be shared with its users, and the consent-card
+bypass belongs on the agent that invokes it. These Power Platform settings are separate
+from Entra consent and Search RBAC. See also the [hub exchange policy](../infra/policies/citadel-hub-exchange.xml)
+and [knowledge API policy builder](../src/FoundryCopilotA2A.Cli/SearchKnowledgeContract.cs).
+
 ## Summary
 
 | Finding | Consequence |
