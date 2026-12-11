@@ -292,7 +292,8 @@ internal static class SearchKnowledgeContract
         }
     };
 
-    internal static string ApiPolicy(string tenant, string audience, string clientId) =>
+    // One API can serve several connectors, each with its own audience and OAuth client.
+    internal static string ApiPolicy(string tenant, IReadOnlyList<(string Audience, string ClientId)> callers) =>
         new XElement("policies",
             new XElement("inbound",
                 new XElement("base"),
@@ -300,15 +301,28 @@ internal static class SearchKnowledgeContract
                     new XAttribute("header-name", "Authorization"),
                     new XAttribute("failed-validation-httpcode", "401"),
                     new XElement("client-application-ids",
-                        new XElement("application-id", clientId),
-                        new XElement("application-id", AzureCliClientId)),
-                    new XElement("audiences", new XElement("audience", audience)),
+                        callers.Select(c => c.ClientId).Append(AzureCliClientId)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .Select(id => new XElement("application-id", id))),
+                    new XElement("audiences", callers.Select(c => c.Audience)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(a => new XElement("audience", a))),
                     new XElement("required-claims",
                         new XElement("claim", new XAttribute("name", "scp"), new XAttribute("match", "any"),
                             new XAttribute("separator", " "), new XElement("value", "access_as_user"))))),
             new XElement("backend", new XElement("base")),
             new XElement("outbound", new XElement("base")),
             new XElement("on-error", new XElement("base"))).ToString();
+
+    internal static (string[] Audiences, string[] ClientIds) AcceptedCallers(string policy)
+    {
+        var validator = XElement.Parse(policy).Descendants("validate-azure-ad-token").SingleOrDefault();
+        return validator is null
+            ? ([], [])
+            : (validator.Descendants("audience").Select(a => a.Value.Trim()).ToArray(),
+                validator.Descendants("application-id").Select(a => a.Value.Trim())
+                    .Where(id => !string.Equals(id, AzureCliClientId, StringComparison.OrdinalIgnoreCase)).ToArray());
+    }
 
     internal static string OperationPolicy(string operation, string endpoint, string index,
         SearchKnowledgeColumn[] columns, SearchKnowledgeProfile profile)

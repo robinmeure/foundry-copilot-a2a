@@ -537,6 +537,18 @@ connection.
       definition and is replaced or re-authenticated in step 9. Either way,
       test users have no connection to this new connector, so the per-user test
       stays valid.
+
+      Newer wizard versions select **Create**, show "Your agent was created
+      successfully!" with **Next**, then a connection screen, and keep **Add and
+      configure** disabled until a connection exists. The connector already
+      exists after **Create**. Run step 6 **before selecting Next**: Next loads
+      the connector definition, and the orchestrator keeps that copy for good.
+      Converting later leaves it with `isSSOSupported: false`, so users get
+      "Connect your account" instead of a silent OBO connection. Republishing
+      and **Refresh agent card** don't fix that; recreate the connected agent.
+      See [Silent on-behalf-of connections](silent-obo-connections.md). After the conversion, select **Next**, create the connection
+      and select **Add and configure**. Under browser automation the first
+      **Create** may report "pop-up window has been blocked"; click it again.
    4. Leave any existing connected agent for the same specialist in place until
       step 9, so you can compare the two and roll back easily.
 

@@ -108,6 +108,8 @@ URL parameters:
 | `Parameters:copilot-studio-reverser-direct-connect-url` | `reverser-classic` |
 | `Parameters:copilot-studio-tweede-kamer-classic-direct-connect-url` | `tweede-kamer-classic` |
 | `Parameters:copilot-studio-ai-search-vragen-direct-connect-url` | `ai-search-vragen` |
+| `Parameters:copilot-studio-agent-ai-search-vragen-direct-connect-url` | `agent-ai-search-vragen` |
+| `Parameters:copilot-studio-kamervragen-knowledge-v3-direct-connect-url` | `kamervragen-knowledge-v3` |
 | `Parameters:copilot-studio-orchestrator-direct-connect-url` | `orchestrator` |
 | `Parameters:copilot-studio-direct-connect-url` | `tweede-kamer` (unsupported harness) |
 | `Parameters:copilot-studio-reverser-new-direct-connect-url` | `reverser-new` (unsupported harness) |

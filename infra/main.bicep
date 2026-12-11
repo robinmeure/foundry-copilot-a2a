@@ -57,6 +57,10 @@ param aiSearchVragenDirectConnectUrl string
 param agentAiSearchVragenDirectConnectUrl string
 
 @secure()
+@description('Direct-connect URL for the Kamervragen Knowledge v3 Copilot Studio agent (v3 OBO knowledge connector).')
+param kamervragenKnowledgeV3DirectConnectUrl string
+
+@secure()
 @description('Direct-connect URL for the Orchestrator Copilot Studio agent.')
 param orchestratorDirectConnectUrl string
 
@@ -166,6 +170,7 @@ module adapterSecrets 'modules/adapter-secrets.bicep' = {
     reverserNewDirectConnectUrl: reverserNewDirectConnectUrl
     aiSearchVragenDirectConnectUrl: aiSearchVragenDirectConnectUrl
     agentAiSearchVragenDirectConnectUrl: agentAiSearchVragenDirectConnectUrl
+    kamervragenKnowledgeV3DirectConnectUrl: kamervragenKnowledgeV3DirectConnectUrl
     orchestratorDirectConnectUrl: orchestratorDirectConnectUrl
   }
 }

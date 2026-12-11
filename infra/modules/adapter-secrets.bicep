@@ -22,6 +22,9 @@ param aiSearchVragenDirectConnectUrl string
 param agentAiSearchVragenDirectConnectUrl string
 
 @secure()
+param kamervragenKnowledgeV3DirectConnectUrl string
+
+@secure()
 param orchestratorDirectConnectUrl string
 
 resource keyVault 'Microsoft.KeyVault/vaults@2024-11-01' existing = {
@@ -79,6 +82,15 @@ resource agentAiSearchVragenUrl 'Microsoft.KeyVault/vaults/secrets@2024-11-01' =
   properties: {
     contentType: 'Copilot Studio direct-connect URL'
     value: agentAiSearchVragenDirectConnectUrl
+  }
+}
+
+resource kamervragenKnowledgeV3Url 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = {
+  parent: keyVault
+  name: 'kamervragen-knowledge-v3-direct-connect-url'
+  properties: {
+    contentType: 'Copilot Studio direct-connect URL'
+    value: kamervragenKnowledgeV3DirectConnectUrl
   }
 }
 

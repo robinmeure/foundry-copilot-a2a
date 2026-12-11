@@ -330,6 +330,13 @@ dotnet run --project .\src\FoundryCopilotA2A.Cli -- enable-connector-obo `
 The last command prepares the connector client for on-behalf-of login (finding 7). It needs
 the Azure API Connections service principal in the tenant.
 
+`--admin-consent` verifies the tenant-wide grant through Microsoft Graph and retries, because
+admin consent given right after the service principal is created can report success without
+storing a grant. For an existing client, run `grant-knowledge-consent --api-client-id
+<knowledge-api-client-id> --oauth-client-id <connector-client-id>`.
+[Building the connector from scratch](kamervragen-connector-from-scratch.md) is a complete
+worked run of these steps, with every issue found along the way.
+
 ### 2. Publish the APIM API
 
 Preview first, then repeat with `--apply`:
@@ -345,7 +352,10 @@ dotnet run --project .\src\FoundryCopilotA2A.Cli -- configure-search-knowledge `
 
 This creates the CDP routes and the `GET /search` route, grants APIM's identity
 **Search Index Data Reader**, and exports `apiDefinition.json` and `apiProperties.json`.
-For an API this command created earlier, add `--update-policies`.
+For an API this command created earlier, add `--update-policies`. The policy accepts one
+audience and connector client pair; to keep other connectors working, list their pairs with
+`--also-accept <api-client-id>:<connector-client-id>[,...]`. The update reads the current
+policy and warns about every caller it would drop.
 
 ### 3. Smoke-test the API
 

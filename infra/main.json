@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "3924811830265231724"
+      "templateHash": "2493391346040230897"
     },
     "name": "Foundry Copilot A2A Citadel infrastructure",
     "description": "Deploys the A2A adapter, APIM governance gateway, Microsoft Foundry project, and shared monitoring."
@@ -107,6 +107,12 @@
       "type": "securestring",
       "metadata": {
         "description": "Direct-connect URL for the Agent AI Search Vragen Copilot Studio agent (custom knowledge topic)."
+      }
+    },
+    "kamervragenKnowledgeV3DirectConnectUrl": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Direct-connect URL for the Kamervragen Knowledge v3 Copilot Studio agent (v3 OBO knowledge connector)."
       }
     },
     "orchestratorDirectConnectUrl": {
@@ -548,6 +554,9 @@
           "agentAiSearchVragenDirectConnectUrl": {
             "value": "[parameters('agentAiSearchVragenDirectConnectUrl')]"
           },
+          "kamervragenKnowledgeV3DirectConnectUrl": {
+            "value": "[parameters('kamervragenKnowledgeV3DirectConnectUrl')]"
+          },
           "orchestratorDirectConnectUrl": {
             "value": "[parameters('orchestratorDirectConnectUrl')]"
           }
@@ -559,7 +568,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "16288462862906792612"
+              "templateHash": "4769295968896045533"
             },
             "name": "A2A adapter secrets",
             "description": "Stores the adapter Copilot Studio credentials and direct-connect URLs in Key Vault."
@@ -584,6 +593,9 @@
               "type": "securestring"
             },
             "agentAiSearchVragenDirectConnectUrl": {
+              "type": "securestring"
+            },
+            "kamervragenKnowledgeV3DirectConnectUrl": {
               "type": "securestring"
             },
             "orchestratorDirectConnectUrl": {
@@ -643,6 +655,15 @@
               "properties": {
                 "contentType": "Copilot Studio direct-connect URL",
                 "value": "[parameters('agentAiSearchVragenDirectConnectUrl')]"
+              }
+            },
+            {
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2024-11-01",
+              "name": "[format('{0}/{1}', parameters('keyVaultName'), 'kamervragen-knowledge-v3-direct-connect-url')]",
+              "properties": {
+                "contentType": "Copilot Studio direct-connect URL",
+                "value": "[parameters('kamervragenKnowledgeV3DirectConnectUrl')]"
               }
             },
             {
@@ -912,7 +933,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "6738831787790909287"
+              "templateHash": "4479769546095931439"
             },
             "name": "A2A adapter hosting",
             "description": "Deploys the Linux App Service Plan and Linux Web App for the adapter."
@@ -1035,6 +1056,9 @@
               "CopilotStudio__Agents__agent_ai_search_vragen__Id": "agent-ai-search-vragen",
               "CopilotStudio__Agents__agent_ai_search_vragen__DisplayName": "Agent AI Search Vragen",
               "CopilotStudio__Agents__agent_ai_search_vragen__DirectConnectUrl": "[format('@Microsoft.KeyVault(SecretUri={0}/agent-ai-search-vragen-direct-connect-url)', variables('keyVaultSecretBaseUrl'))]",
+              "CopilotStudio__Agents__kamervragen_knowledge_v3__Id": "kamervragen-knowledge-v3",
+              "CopilotStudio__Agents__kamervragen_knowledge_v3__DisplayName": "Kamervragen Knowledge v3",
+              "CopilotStudio__Agents__kamervragen_knowledge_v3__DirectConnectUrl": "[format('@Microsoft.KeyVault(SecretUri={0}/kamervragen-knowledge-v3-direct-connect-url)', variables('keyVaultSecretBaseUrl'))]",
               "CopilotStudio__Agents__orchestrator__DisplayName": "Orchestrator",
               "CopilotStudio__Agents__orchestrator__DirectConnectUrl": "[format('@Microsoft.KeyVault(SecretUri={0}/orchestrator-direct-connect-url)', variables('keyVaultSecretBaseUrl'))]",
               "Foundry__Agents__web_research__Id": "web-research",

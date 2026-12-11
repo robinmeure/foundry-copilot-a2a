@@ -123,6 +123,9 @@ retrieval with citations (see below). No new compute is deployed and the mock ba
    `access_as_user` scope. The optional CLI preauthorization permits delegated smoke tests.
 2. Run `register-oauth-client --api-client-id <id> --display-name <name> --admin-consent`.
    This creates a separate confidential client and grants consent for that API scope only.
+   The consent is verified through Microsoft Graph and retried: consent given right after
+   the service principal is created can report success without storing a grant. Repair an
+   existing client with `grant-knowledge-consent --api-client-id <id> --oauth-client-id <id>`.
 3. Run `configure-search-knowledge --subscription-id <id> --resource-group <apim-rg>
    --service-name <apim> --search-resource-group <search-rg> --search-service <search>
    --index <index> --fields <comma-separated-scalar-fields> [--citation-field <public-url-field>]
@@ -267,6 +270,11 @@ with `--update-policies --apply`. It upserts every operation (adding new routes 
 `--output-directory` and republish those files with `publish-search-connector
 --existing-connector-name`. Copilot Studio indexes table metadata when knowledge is added,
 so remove and re-add an existing knowledge source to pick up new columns.
+The API policy accepts the `--api-client-id`/`--oauth-client-id` pair plus every
+`--also-accept <api-client-id>:<oauth-client-id>[,...]` pair, so several connectors with their
+own app registrations can share one API. With `--update-policies`, the command reads the
+current policy and warns about each audience or client the new policy would drop. See
+[building the connector from scratch](../../docs/kamervragen-connector-from-scratch.md).
 If deployment fails partway, inspect the reported API/app/connector before retrying;
 there is no automatic broad rollback. During APIM configuration subscription protection
 remains enabled until OAuth and all operation policies have been written.

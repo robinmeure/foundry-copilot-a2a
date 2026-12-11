@@ -99,6 +99,10 @@ var baseAppSettings = {
   CopilotStudio__Agents__agent_ai_search_vragen__DisplayName: 'Agent AI Search Vragen'
   CopilotStudio__Agents__agent_ai_search_vragen__DirectConnectUrl: '@Microsoft.KeyVault(SecretUri=${keyVaultSecretBaseUrl}/agent-ai-search-vragen-direct-connect-url)'
 
+  CopilotStudio__Agents__kamervragen_knowledge_v3__Id: 'kamervragen-knowledge-v3'
+  CopilotStudio__Agents__kamervragen_knowledge_v3__DisplayName: 'Kamervragen Knowledge v3'
+  CopilotStudio__Agents__kamervragen_knowledge_v3__DirectConnectUrl: '@Microsoft.KeyVault(SecretUri=${keyVaultSecretBaseUrl}/kamervragen-knowledge-v3-direct-connect-url)'
+
   CopilotStudio__Agents__orchestrator__DisplayName: 'Orchestrator'
   CopilotStudio__Agents__orchestrator__DirectConnectUrl: '@Microsoft.KeyVault(SecretUri=${keyVaultSecretBaseUrl}/orchestrator-direct-connect-url)'
 

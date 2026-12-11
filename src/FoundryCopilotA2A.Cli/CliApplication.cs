@@ -296,11 +296,15 @@ internal sealed class CliApplication(CliContext context)
                     --search-resource-group <search-rg> --search-service <search> --index <index>
                     --fields <comma-separated-scalar-fields> [--citation-field <public-url-field>] --tenant-id <id>
                     --api-client-id <id> --oauth-client-id <id> --output-directory <new-directory>
+                    [--also-accept <api-client-id>:<oauth-client-id>[,...]]
                     [--api-id kamervragen-knowledge] [--apply] [--update-policies]
 
                 Preview by default. Creates only an absent API and never modifies the Search index.
                 --update-policies upserts the operations and policies of an API this command created; it exports
-                connector files only when --output-directory is given.
+                connector files only when --output-directory is given, and warns before it stops accepting a
+                current caller.
+                --api-client-id/--oauth-client-id are the audience and OAuth client of the exported connector.
+                --also-accept keeps other connectors (each with its own audience and client) working on the API.
                 --citation-field exposes a string field of public HTTPS document links as the citation URL.
                 Grants APIM's existing system identity Search Index Data Reader at Search service scope.
                 Exports secretless enhanced connector files. Requires semantic configuration named 'semantic'.

@@ -309,9 +309,39 @@ public sealed class SearchKnowledgeTests
     }
 
     [Fact]
+    public void ApiPolicyAcceptsEveryConnectorAudienceAndClientAndReportsDroppedCallers()
+    {
+        var v2 = ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222");
+        var callers = SearchKnowledgeCommands.Callers("33333333-3333-3333-3333-333333333333",
+            "44444444-4444-4444-4444-444444444444", $" {v2.Item1}:{v2.Item2} ");
+        var policy = SearchKnowledgeContract.ApiPolicy("tenant", callers);
+        var (audiences, clients) = SearchKnowledgeContract.AcceptedCallers(policy);
+
+        Assert.Equal([callers[0].Audience, v2.Item1], audiences);
+        Assert.Equal([callers[0].ClientId, v2.Item2], clients);
+        Assert.Contains(SearchKnowledgeContract.AzureCliClientId,
+            XElement.Parse(policy).Descendants("application-id").Select(e => e.Value));
+        Assert.Empty(SearchKnowledgeCommands.DroppedCallers(policy, callers));
+        Assert.Equal([$"audience {v2.Item1}", $"client {v2.Item2}"],
+            SearchKnowledgeCommands.DroppedCallers(policy, [callers[0]]));
+        Assert.Throws<CliException>(() => SearchKnowledgeCommands.Callers("a", "b", v2.Item1));
+    }
+
+    [Theory]
+    [InlineData("AllPrincipals", "api-sp", "openid access_as_user", true)]
+    [InlineData("Principal", "api-sp", "access_as_user", false)]
+    [InlineData("AllPrincipals", "other-sp", "access_as_user", false)]
+    [InlineData("AllPrincipals", "api-sp", "access_as_user_x", false)]
+    public void AdminConsentCountsOnlyATenantWideAccessAsUserGrantOnTheApi(string type, string resource, string scope, bool expected) =>
+        Assert.Equal(expected, EntraCommands.HasAdminGrant(new JsonObject
+        {
+            ["value"] = new JsonArray(new JsonObject { ["consentType"] = type, ["resourceId"] = resource, ["scope"] = scope })
+        }, "api-sp"));
+
+    [Fact]
     public void OnlyQueryOperationsAcquireBackendIdentityAndAllOperationsInheritOAuth()
     {
-        var api = XElement.Parse(SearchKnowledgeContract.ApiPolicy("tenant", "audience", "client"));
+        var api = XElement.Parse(SearchKnowledgeContract.ApiPolicy("tenant", [("audience", "client")]));
         var validator = api.Descendants("validate-azure-ad-token").Single();
         Assert.Equal("audience", validator.Descendants("audience").Single().Value);
         Assert.Equal("access_as_user", validator.Descendants("claim").Single().Element("value")!.Value);

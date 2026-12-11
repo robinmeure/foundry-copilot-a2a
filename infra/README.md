@@ -240,6 +240,7 @@ $env:COPILOT_STUDIO_REVERSER_CLASSIC_URL = Read-Host 'Reverser Classic direct-co
 $env:COPILOT_STUDIO_REVERSER_NEW_URL = Read-Host 'Reverser New direct-connect URL' -MaskInput
 $env:COPILOT_STUDIO_AI_SEARCH_VRAGEN_URL = Read-Host 'AI Search Vragen direct-connect URL' -MaskInput
 $env:COPILOT_STUDIO_AGENT_AI_SEARCH_VRAGEN_URL = Read-Host 'Agent AI Search Vragen direct-connect URL' -MaskInput
+$env:COPILOT_STUDIO_KAMERVRAGEN_KNOWLEDGE_V3_URL = Read-Host 'Kamervragen Knowledge v3 direct-connect URL' -MaskInput
 $env:COPILOT_STUDIO_ORCHESTRATOR_URL = Read-Host 'Orchestrator direct-connect URL' -MaskInput
 ```
 

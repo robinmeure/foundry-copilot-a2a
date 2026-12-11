@@ -1110,7 +1110,8 @@ Parameters:authentication-audience
 ```
 
 Live mode configures `tweede-kamer`, `reverser-classic`, `reverser-new`,
-`tweede-kamer-classic`, `ai-search-vragen`, and `orchestrator`. The two GitHub Copilot-harness
+`tweede-kamer-classic`, `ai-search-vragen`, `agent-ai-search-vragen`,
+`kamervragen-knowledge-v3`, and `orchestrator`. The two GitHub Copilot-harness
 entries remain visible but unsupported. Their direct-connect URLs stay in these AppHost
 user-secret parameters:
 
@@ -1120,6 +1121,8 @@ Parameters:copilot-studio-reverser-direct-connect-url
 Parameters:copilot-studio-reverser-new-direct-connect-url
 Parameters:copilot-studio-tweede-kamer-classic-direct-connect-url
 Parameters:copilot-studio-ai-search-vragen-direct-connect-url
+Parameters:copilot-studio-agent-ai-search-vragen-direct-connect-url
+Parameters:copilot-studio-kamervragen-knowledge-v3-direct-connect-url
 Parameters:copilot-studio-orchestrator-direct-connect-url
 ```
 
@@ -1806,7 +1809,9 @@ For a matching connector authentication failure, the adapter maps the failed pla
 environment and bot IDs from the Copilot Studio activity identity. It adds an allowlisted
 `https://copilotstudio.microsoft.com/environments/<environment>/bots/<bot>/settings/connections`
 repair link. Orchestrator Chat renders that URL as an explicit connection-settings action;
-repair responses are excluded from follow-up history.
+repair responses are excluded from follow-up history. That maker page redirects non-maker users
+to the agent's Overview; end users repair their per-channel binding as described in
+[Repairing a user's broken binding](docs/silent-obo-connections.md#repairing-a-users-broken-binding).
 
 Progress is marked with `metadata.isInformative` on its part so a caller can show it while the
 turn runs without it becoming part of the answer. The non-streaming `SendMessage` response never

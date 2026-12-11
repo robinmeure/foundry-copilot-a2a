@@ -50,6 +50,9 @@
     "agentAiSearchVragenDirectConnectUrl": {
       "value": "https://example/x"
     },
+    "kamervragenKnowledgeV3DirectConnectUrl": {
+      "value": "https://example/x"
+    },
     "orchestratorDirectConnectUrl": {
       "value": "https://example/x"
     },
@@ -61,7 +64,8 @@
     "specialistAgentIds": {
       "value": [
         "ai-search-vragen",
-        "agent-ai-search-vragen"
+        "agent-ai-search-vragen",
+        "kamervragen-knowledge-v3"
       ]
     },
     "appServicePlanSku": {

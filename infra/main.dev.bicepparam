@@ -19,6 +19,7 @@ param reverserClassicDirectConnectUrl = readEnvironmentVariable('COPILOT_STUDIO_
 param reverserNewDirectConnectUrl = readEnvironmentVariable('COPILOT_STUDIO_REVERSER_NEW_URL')
 param aiSearchVragenDirectConnectUrl = readEnvironmentVariable('COPILOT_STUDIO_AI_SEARCH_VRAGEN_URL')
 param agentAiSearchVragenDirectConnectUrl = readEnvironmentVariable('COPILOT_STUDIO_AGENT_AI_SEARCH_VRAGEN_URL')
+param kamervragenKnowledgeV3DirectConnectUrl = readEnvironmentVariable('COPILOT_STUDIO_KAMERVRAGEN_KNOWLEDGE_V3_URL')
 param orchestratorDirectConnectUrl = readEnvironmentVariable('COPILOT_STUDIO_ORCHESTRATOR_URL')
 
 param adapterAllowedOrigins = [
@@ -28,6 +29,7 @@ param adapterAllowedOrigins = [
 param specialistAgentIds = [
   'ai-search-vragen'
   'agent-ai-search-vragen'
+  'kamervragen-knowledge-v3'
 ]
 
 param appServicePlanSku = 'B1'

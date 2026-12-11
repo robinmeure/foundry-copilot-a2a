@@ -19,10 +19,43 @@ internal static partial class EntraCommands
             access[0]?["resourceAccess"]?[0]?["id"]?.GetValue<string>() != scopeId ||
             access[0]?["resourceAccess"]?[0]?["type"]?.GetValue<string>() != "Scope")
             throw new CliException("Consent is allowed only for a single-tenant client requesting just this API's delegated scope.");
-        await AzAsync(context, ct, "ad", "app", "permission", "admin-consent", "--id", clientId, "--only-show-errors");
+        await GrantVerifiedAdminConsentAsync(context, clientId, apiId, ct);
         context.Out.WriteLine("Granted consent for only the dedicated knowledge API scope.");
         return 0;
     }
+
+    // Right after the service principals are created, admin-consent can succeed without storing a grant.
+    internal static async Task GrantVerifiedAdminConsentAsync(CliContext context, string clientId, string apiClientId,
+        CancellationToken ct)
+    {
+        var token = await SearchKnowledgeCommands.TokenAsync(context, "https://graph.microsoft.com", ct);
+        for (var attempt = 1; ; attempt++)
+        {
+            await AzAsync(context, ct, "ad", "app", "permission", "admin-consent", "--id", clientId, "--only-show-errors");
+            var client = await ServicePrincipalIdAsync(context, token, clientId, ct);
+            var api = await ServicePrincipalIdAsync(context, token, apiClientId, ct);
+            if (client is not null && api is not null && HasAdminGrant((await SearchKnowledgeCommands.RestAsync(context, token,
+                    HttpMethod.Get, $"https://graph.microsoft.com/v1.0/servicePrincipals/{client}/oauth2PermissionGrants",
+                    null, ct))!, api))
+                return;
+            if (attempt == 6)
+                throw new CliException("Admin consent reported success but no tenant-wide access_as_user grant appeared. " +
+                    $"Rerun grant-knowledge-consent --api-client-id {apiClientId} --oauth-client-id {clientId}.");
+            context.Out.WriteLine("Admin consent is not visible yet; retrying in 10 seconds...");
+            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+        }
+    }
+
+    private static async Task<string?> ServicePrincipalIdAsync(CliContext context, string token, string appId, CancellationToken ct) =>
+        (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get,
+            $"https://graph.microsoft.com/v1.0/servicePrincipals(appId='{appId}')?$select=id", null, ct, allowMissing: true))
+        ?["id"]?.GetValue<string>();
+
+    internal static bool HasAdminGrant(JsonNode grants, string apiServicePrincipalId) =>
+        grants["value"]?.AsArray().Any(g =>
+            g?["consentType"]?.GetValue<string>() == "AllPrincipals" &&
+            string.Equals(g?["resourceId"]?.GetValue<string>(), apiServicePrincipalId, StringComparison.OrdinalIgnoreCase) &&
+            g?["scope"]?.GetValue<string>().Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("access_as_user") == true) == true;
 
     public static async Task<int> RegisterKnowledgeApiAsync(CliContext context, CommandArguments args, CancellationToken ct)
     {

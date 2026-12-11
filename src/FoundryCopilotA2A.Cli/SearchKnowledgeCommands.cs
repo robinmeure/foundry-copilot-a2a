@@ -17,12 +17,13 @@ internal static class SearchKnowledgeCommands
     {
         args.EnsureOnly("subscription-id", "resource-group", "service-name", "search-resource-group",
             "search-service", "index", "fields", "citation-field", "api-id", "tenant-id", "api-client-id",
-            "oauth-client-id", "output-directory", "apply", "update-policies", "help");
+            "oauth-client-id", "also-accept", "output-directory", "apply", "update-policies", "help");
         var updatePolicies = args.Flag("update-policies");
         var subscription = GuidOption(args, "subscription-id");
         var tenant = GuidOption(args, "tenant-id");
         var audience = GuidOption(args, "api-client-id");
         var oauth = GuidOption(args, "oauth-client-id");
+        var callers = Callers(audience, oauth, args.Optional("also-accept"));
         var group = Identifier(args.Require("resource-group"));
         var service = Identifier(args.Require("service-name"));
         var searchGroup = Identifier(args.Require("search-resource-group"));
@@ -59,13 +60,19 @@ internal static class SearchKnowledgeCommands
             if (existing?["properties"]?["description"]?.GetValue<string>() != Owner)
                 throw new CliException("--update-policies requires an existing API created by configure-search-knowledge.");
             context.Out.WriteLine(summary);
+            var current = await RestAsync(context, armToken, HttpMethod.Get,
+                apiUrl + "/policies/policy" + Version + "&format=rawxml", null, ct, allowMissing: true);
+            var dropped = current?["properties"]?["value"]?.GetValue<string>() is { } xml ? DroppedCallers(xml, callers) : [];
+            if (dropped.Length > 0)
+                context.Out.WriteLine($"Warning: the API will stop accepting {string.Join(", ", dropped)}. " +
+                    "Connectors using them will get 401. Keep them with --also-accept <api-client-id>:<oauth-client-id>.");
             if (!args.Flag("apply"))
             {
                 context.Out.WriteLine("Preview only. Add --apply to upsert the operations and replace the API and operation policies.");
                 return 0;
             }
             await PutPolicyAsync(context, armToken, apiUrl,
-                SearchKnowledgeContract.ApiPolicy(tenant, audience, oauth), ct);
+                SearchKnowledgeContract.ApiPolicy(tenant, callers), ct);
             foreach (var route in SearchKnowledgeContract.Routes)
                 await PutOperationAsync(context, armToken, apiUrl, route,
                     SearchKnowledgeContract.OperationPolicy(route.Id, endpoint, index, columns, profile), ct);
@@ -105,7 +112,7 @@ internal static class SearchKnowledgeCommands
         await RestAsync(context, armToken, HttpMethod.Put, apiUrl + Version,
             new JsonObject { ["properties"] = properties.DeepClone() }, ct, createOnly: true);
         await PutPolicyAsync(context, armToken, apiUrl,
-            SearchKnowledgeContract.ApiPolicy(tenant, audience, oauth), ct);
+            SearchKnowledgeContract.ApiPolicy(tenant, callers), ct);
         foreach (var route in SearchKnowledgeContract.Routes)
             await PutOperationAsync(context, armToken, apiUrl, route,
                 SearchKnowledgeContract.OperationPolicy(route.Id, endpoint, index, columns, profile), ct);
@@ -454,6 +461,29 @@ internal static class SearchKnowledgeCommands
 
     private static string GuidOption(CommandArguments args, string name) =>
         Guid.TryParse(args.Require(name), out var value) ? value.ToString() : throw new CliException($"--{name} must be a GUID.");
+
+    internal static List<(string Audience, string ClientId)> Callers(string audience, string oauth, string? alsoAccept)
+    {
+        var callers = new List<(string, string)> { (audience, oauth) };
+        foreach (var pair in (alsoAccept ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = pair.Split(':');
+            if (parts.Length != 2 || !Guid.TryParse(parts[0], out var api) || !Guid.TryParse(parts[1], out var client))
+                throw new CliException("--also-accept takes <api-client-id>:<oauth-client-id> pairs separated by commas.");
+            callers.Add((api.ToString(), client.ToString()));
+        }
+        return callers;
+    }
+
+    internal static string[] DroppedCallers(string currentPolicy, IReadOnlyList<(string Audience, string ClientId)> callers)
+    {
+        var (audiences, clients) = SearchKnowledgeContract.AcceptedCallers(currentPolicy);
+        return audiences.Where(a => !callers.Any(c => string.Equals(c.Audience, a, StringComparison.OrdinalIgnoreCase)))
+            .Select(a => $"audience {a}")
+            .Concat(clients.Where(id => !callers.Any(c => string.Equals(c.ClientId, id, StringComparison.OrdinalIgnoreCase)))
+                .Select(id => $"client {id}"))
+            .ToArray();
+    }
 
     private static string Identifier(string value) =>
         Regex.IsMatch(value, "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$", RegexOptions.CultureInvariant)

@@ -426,9 +426,8 @@ internal static partial class EntraCommands
 
             if (arguments.Flag("admin-consent"))
             {
-                await AzAsync(context, cancellationToken, "ad", "app", "permission", "admin-consent",
-                    "--id", clientId, "--only-show-errors");
-                context.Out.WriteLine("Granted administrator consent to the client's delegated API permission.");
+                await GrantVerifiedAdminConsentAsync(context, clientId, apiClientId, cancellationToken);
+                context.Out.WriteLine("Granted and verified administrator consent to the client's delegated API permission.");
             }
 
             context.Out.WriteLine();
