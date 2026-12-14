@@ -64,7 +64,7 @@ separately gated. See the [research](docs/adaptive-cards-a2a-research.md) and
 - [Configure the Orchestrator Chat and Aspire resources](#chatbot-frontend)
 - [Run tests](#local-validation) and [navigate the refactored code](#code-navigation)
 - [Operational commands](src/FoundryCopilotA2A.Cli/README.md) and [Azure infrastructure](#azure-infrastructure)
-- [Azure AI Search as Copilot Studio knowledge: findings and how-to](docs/copilot-studio-ai-search-knowledge.md)
+- [Connect Copilot Studio to Azure AI Search through APIM: shared access, OBO and document ACLs](docs/copilot-studio-ai-search-knowledge.md)
 
 ## Repository map
 

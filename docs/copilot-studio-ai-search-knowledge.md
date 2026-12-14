@@ -1,13 +1,29 @@
-# Azure AI Search as Copilot Studio knowledge: findings and how-to
+# How to connect Copilot Studio to Azure AI Search through APIM with OBO and document ACLs
 
-Last verified: 2026-12-04
+Use this guide to publish an Azure AI Search index as a Power Platform enhanced connector,
+call it from a Copilot Studio knowledge topic, and verify what each signed-in user can see.
+The two worked examples share an Azure AI Search service, **not** an authorization policy.
+The ASR Docs development deployment was tested on 2026-12-14.
 
-This document records what we learned exposing an existing Azure AI Search index to
-standard-harness Copilot Studio agents through APIM and a Power Platform enhanced connector.
-It ends with a step-by-step guide for the setup that performed best: calling the
-connector's **Search documents** action from a custom knowledge topic.
+## Choose your access model
 
-The measurements come from one development environment and a single Dutch question
+| Decision | Shared index: Kamervragen | Per-document access: ASR Docs |
+| --- | --- | --- |
+| Who can read a result? | Every authorized caller sees the same corpus. | Search checks the user's or group's access control list (ACL) grant on each chunk. |
+| What reaches Search? | APIM managed identity only | APIM managed identity **and** a delegated user token obtained on behalf of the user (OBO) |
+| What does the topic cite? | Verified public HTTPS link and title | Filename and page, no download URL |
+| Where to start | [Prerequisites](#prerequisites), then [shared step 1](#1-register-the-api-audience-and-the-connectors-oauth-client) | [Prerequisites](#prerequisites), then [ASR steps A-C](#set-up-native-document-acls-for-asr-docs) **instead of** shared steps 1-3 |
+
+Both paths continue at [step 4: publish the connector](#4-publish-the-connector).
+Then [attach the specialist to the orchestrator](#orchestrator-integration) if needed,
+[verify the ACLs](#verify-document-access), and review [production and rollback](#production-and-rollback).
+For diagnostics, see [troubleshooting](#troubleshooting) and the [findings](#findings).
+
+**Do not use the shared route for restricted documents.** Signing into a connector
+identifies the caller to APIM. It does not, by itself, tell Search whose grants to check.
+Do not expose a restricted index through another route that omits the user check.
+
+The performance measurements below come from one development environment and a single Dutch question
 ("Welke Kamervragen gaan over stikstofdepositie? Geef de bron.") against the Kamervragen
 index. Treat them as indicative, not as a benchmark. The CLI reference for every command
 used here is in the [operational CLI README](../src/FoundryCopilotA2A.Cli/README.md#search-as-a-power-platform-knowledge-connector-preview).
@@ -35,8 +51,9 @@ URLs into `System.SearchResults`. The specialist's answer returns through the A2
 callback to the orchestrator, and the orchestrator's reply returns to the browser. The
 reply does not carry downstream access tokens.
 
-For a proposed per-user ACL design, see the separate
-[Azure AI Search ACL/OBO design note](azure-ai-search-acl-obo.md).
+For ASR Docs, use separate registrations and replace the last hop with the
+[two-identity Search request](#how-search-enforces-document-access). The table above
+describes the shared example, not the permissions to copy for private PDFs.
 
 ### Entra portal checklist for this path
 
@@ -81,7 +98,7 @@ and [knowledge API policy builder](../src/FoundryCopilotA2A.Cli/SearchKnowledgeC
 | Native knowledge returned no sources while the connector preview worked. Cause: the hyphenated table name `kamervragen-openai` doesn't compile as a Power Fx identifier. | The connector now exposes index names as identifiers (`kamervragen_openai`). |
 | Copilot Studio stores a connector's action list the first time it is used and never refreshes it. | To add or change actions, publish a connector under a **new display name** and migrate to it. |
 | A topic that calls the connector with end-user credentials answers A2A and Direct Connect callers with a "Connect to continue" card, and a user without a connection can't connect from there. | Enable on-behalf-of login on the connector, **share the connector with the agent's users**, and enable the consent-card bypass on the agent. Copilot Studio then creates each user's connection silently. |
-| The index needs no specific field names. The connector needs a key column, searchable text columns, a semantic configuration named `semantic`, and a field of public HTTPS document links for citations. | Check the citation field's contents before exposing it. |
+| Both examples use a key, searchable text and a semantic configuration named `semantic`. | Verify public links for Kamervragen; omit the URL field for ASR Docs. |
 
 ## The two retrieval paths
 
@@ -95,15 +112,46 @@ Native table knowledge (Add knowledge > Advanced > connector table)
 Custom knowledge topic (OnKnowledgeRequested)
   Copilot Studio rewrites the question once (System.SearchQuery)
     -> topic: InvokeConnectorAction SearchDocuments
-    -> APIM GET /search -> Azure AI Search (semantic + vector hybrid query)
+    -> APIM GET /search -> Azure AI Search (semantic, plus vectors when configured)
     -> topic maps results to System.SearchResults (Content, ContentLocation, Title)
 ```
 
 In both paths the user's connector token reaches APIM. With on-behalf-of login (finding 7)
 Copilot Studio derives it from the user's sign-in; otherwise it comes from a connection the
-user created interactively. APIM validates the delegated token, then calls Search with its own
-managed identity. Every user therefore sees the same index content: this is shared index
-access, not per-user document security.
+user created interactively. The choice of retrieval path does not determine access.
+Kamervragen uses shared access for both operations. ASR Docs applies native ACLs to both.
+
+## How Search enforces document access
+
+```text
+Signed-in user -> ASR Docs Knowledge (Invoker)
+  -> Azure API Connections -> knowledge connector OBO -> token for ASR Docs Knowledge API
+  -> APIM /asrdocs-knowledge (validate tenant, audience, client and delegated scope)
+  -> knowledge API OBO -> delegated token for https://search.azure.com/.default
+  -> Search /indexes/asrdocs/docs/search?api-version=2026-10-01
+       Authorization: Bearer <APIM managed-identity token for Search>
+       x-ms-query-source-authorization: <delegated user token for Search>
+  -> authorized chunks only -> topic -> answer with filename and page
+```
+
+The first token answers **may APIM query the index?** APIM has **Search Index Data Reader**
+through Azure RBAC. The second answers **which chunks may this user see?** Do not assign
+end users Search roles just to identify them. A knowledge API token has the wrong audience
+for the query-source header. Managed-identity authentication alone cannot exchange it.
+
+The dedicated knowledge API acts as a confidential client using a federated credential
+bound to APIM's managed identity. It needs delegated Search `user_impersonation` and
+consent, not a new API secret. This is separate from the connector's OAuth credential.
+The [policy generator](../src/FoundryCopilotA2A.Cli/SearchKnowledgeContract.cs) uses
+`2026-10-01` for ACL queries and `2024-07-01` for shared queries. It fixes the target
+index, removes caller-supplied API keys and elevated-read headers, and supplies its own
+query-source token. If OBO fails, deny the request; never retry without user filtering.
+
+If a trusted backend replaces APIM for OBO, it should also call Search with its own
+authorized identity. Never return the exchanged token to the caller. Application-managed
+security trimming is a different design: it must derive permissions from a trusted
+identity source and enforce them on every operation. A caller-supplied filter, a
+filterable column or `retrievable: false` is not authorization.
 
 ## Findings
 
@@ -120,7 +168,7 @@ a federated table, so what matters is the table contract the connector advertise
 - **A semantic configuration named `semantic`.** Both `$search` and the search action use it.
   The search action also adds a vector query for each vector field whose profile has a
   vectorizer.
-- **A citation field.** `--citation-field` exposes it as the **Source URL** column and as the
+- **A citation field for public links only.** `--citation-field` exposes it as the **Source URL** column and as the
   action's `url`. Check the data first: in the Kamervragen index every one of 40,380 chunks
   (3,699 documents) had a public `https://www.tweedekamer.nl/downloads/document?id=<guid>`
   in `metadata_storage_path`, but that field name guarantees nothing by itself. Declaring
@@ -261,13 +309,13 @@ answer. Three settings together make the action work for every signed-in user:
   user's Copilot Studio sign-in
     -> Azure API Connections gets a token for api://<connector-client-id>/access_as_user (preauthorized)
     -> connector client OBO -> token for api://<knowledge-api-client-id>/access_as_user, same user
-    -> APIM validates audience, scope and connector client, then calls Search as itself
+    -> APIM validates audience, scope and connector client, then applies the index-specific policy
   ```
 
   `enable-connector-obo` prepares the connector's OAuth client and
   `publish-search-connector --on-behalf-of-login` switches the connector. Because only the
-  OAuth settings change, the connector is republished in place: connection references and the
-  stale action snapshot (finding 5) are unaffected, and existing connections keep working.
+  OAuth settings change, the connector can be republished in place. This does not refresh
+  an agent's stored action or SSO snapshot. Configure OBO before the first agent loads it.
 - **Connector shared with the user (view only).** Copilot Studio creates the on-behalf-of
   connection only for a user who can view the connector. Otherwise the user gets the
   standard-harness connection card, "Kamervragen Knowledge Enhanced v2 — Connect your account,
@@ -282,9 +330,8 @@ a `shared-…` connection for that user on each connector. An earlier validation
 connector (September 2026) did get silent connections without sharing, so don't rely on that
 behavior.
 
-The alternative is **maker credentials** on the action: every user then searches through the
-maker's connection. Because APIM already calls Search with a shared managed identity, that
-changes no data access, but APIM no longer sees which user asked.
+**Never use maker credentials for ASR Docs.** Search would evaluate the maker's permissions
+for every caller. Even on a shared index, this would hide the requesting user's identity.
 
 ### 8. Operational gotchas
 
@@ -304,15 +351,144 @@ changes no data access, but APIM no longer sees which user asked.
 ### Prerequisites
 
 - A standard-harness Copilot Studio agent with generative orchestration.
-- An Azure AI Search index with a key field, a semantic configuration named `semantic`, a
-  vectorizer on each vector profile you want used, and a field of public HTTPS document links.
+- An Azure AI Search service with RBAC and semantic ranking. For the shared path, supply
+  an existing index as described in [finding 1](#1-what-the-index-needs). For ASR Docs,
+  verify support for native permission filters and the ACL API version before uploading.
 - An APIM service with a system-assigned managed identity.
-- Azure CLI signed in to the tenant, with permission to register applications and grant
-  admin consent, and maker access to the Power Platform environment.
+- Azure CLI signed into the intended tenant and subscription, the repository's .NET SDK,
+  maker access, and operators authorized to manage app registrations, delegated consent,
+  APIM policies and Search role assignments. Confirm the Azure API Connections service
+  principal exists. ASR ingestion additionally needs group management, index creation,
+  document upload/read and access to an approved Document Intelligence resource.
 
 Run every command from the repository root with
 `dotnet run --project .\src\FoundryCopilotA2A.Cli -- <command>`. Keep the generated connector
 files outside source control, because they contain environment-specific addresses.
+Replace `<placeholders>` before running examples. Use application **client IDs** for
+OAuth, the APIM identity's **principal ID** for federation, and user/group **object IDs**
+for grants. Keep identifiers, source PDFs, extracted text and credentials out of Git.
+Commands with `--apply` support preview where noted; registration and publishing commands
+make changes immediately. Inventory existing resources before creating replacements.
+
+## Set up native document ACLs for ASR Docs
+
+This path creates a separate `asrdocs` index, API, connector and specialist. It does not
+modify Kamervragen. The [ingestion command](../src/FoundryCopilotA2A.Cli/AsrDocsCommands.cs)
+is specific to the four filenames below, not a general-purpose folder indexer.
+
+### A. Define the source grants and create the audience group
+
+Place exactly these PDFs in `search_docs` at the repository root. Verify both local UPNs
+in Entra, not just their display names. `admin` is a named account, not a privileged role.
+The 50/25/25 split is by **source PDF**, not by pages, bytes or chunk count.
+
+| Source | Grant | admin | rmeure | Other audience member |
+| --- | --- | --- | --- | --- |
+| `HCHW+Spelregelboekje+V11-9.25.pdf` | Audience | Yes | Yes | Yes |
+| `Spelreglement-veld-vanaf-1-augustus-2024-1.pdf` | Audience | Yes | Yes | Yes |
+| `AGNZTC29.pdf` | rmeure only | No | Yes | No |
+| `SKO2026-08 Prijslijst Elroq per 1 oktober 2024 V7.pdf` | admin only | Yes | No | No |
+
+The dynamic **ASR Docs Users** group uses `user.accountEnabled -eq true`. That includes
+enabled guest accounts. It is neither anonymous access nor an employees-only rule. Stop
+if that scope is not approved. Check dynamic membership licensing and wait for both users
+to appear after creation. Agent sharing is a separate decision.
+
+```powershell
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- ensure-asrdocs-audience-group
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- ensure-asrdocs-audience-group --apply
+```
+
+Record the group object ID locally. The CLI creates the following permission fields
+alongside `id`, source, title, content, filename, page and chunk metadata:
+
+```json
+{
+  "permissionFilterOption": "enabled",
+  "fields": [
+    { "name": "allowedUserIds", "type": "Collection(Edm.String)",
+      "filterable": true, "retrievable": false, "permissionFilter": "userIds" },
+    { "name": "allowedGroupIds", "type": "Collection(Edm.String)",
+      "filterable": true, "retrievable": false, "permissionFilter": "groupIds" }
+  ]
+}
+```
+
+A matching user **or** group grant permits a chunk. Give shared chunks the group object
+ID and no user grant. Give private chunks only the named user object ID and an empty
+group list. Never use a UPN, an `"all"` wildcard, a grant inferred from PDF text or an
+additional storage grant that independently authorizes the private documents.
+
+### B. Extract and index the PDFs
+
+Preview first. Check the service, folder and source count. Repeat with `--apply` only
+after approval to send the PDFs to the specified billable cloud service. The example
+deployment used Sweden Central.
+
+```powershell
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- provision-asrdocs `
+  --directory .\search_docs --search-endpoint https://<search>.search.windows.net `
+  --document-intelligence-endpoint https://<resource>.cognitiveservices.azure.com `
+  --rmeure-upn <rmeure-upn> --admin-upn <admin-upn> --audience-group-id <group-object-id>
+```
+
+The CLI resolves the users, creates or verifies its owned index and runs `prebuilt-read`.
+It splits each page into chunks of up to 8,000 characters with 500 characters of overlap.
+Each chunk inherits its source grant. The key is lowercase SHA-256 of the UTF-8 filename,
+page number and chunk index separated by NULs. Check extraction counts, every upload
+result and the admin verification. The original four PDFs produced **93 chunks**.
+An admin query is not an inventory of the entire index.
+
+**Do not treat `mergeOrUpload` as synchronization.** Replaying unchanged inputs uses
+stable IDs, but a shortened, renamed or deleted PDF can leave old chunks searchable.
+Before changing the corpus, reconcile owned IDs and grants, remove obsolete chunks and
+test revocation. Never rebuild the shared index as a workaround.
+
+### C. Register the two applications and deploy the restricted API
+
+Create dedicated single-tenant registrations. Use the output of each command in the
+next. Do not preauthorize Azure CLI for ASR Docs or reuse the shared connector client.
+
+```powershell
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- register-knowledge-api `
+  --display-name "ASR Docs Knowledge API"
+
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- register-oauth-client `
+  --api-client-id <asr-api-id> --display-name "ASR Docs Connector" --admin-consent
+
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- enable-connector-obo `
+  --client-id <asr-connector-id>
+```
+
+Verify the connector's delegated `access_as_user` grant, not just the list of requested
+permissions. In APIM **Identity > System assigned**, copy the principal ID. Preview and
+then repeat **each** command below with `--apply`, completing federation before the API.
+
+```powershell
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- configure-asrdocs-obo `
+  --api-client-id <asr-api-id> --managed-identity-principal-id <apim-principal-id>
+
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- configure-asrdocs-knowledge `
+  --subscription-id <subscription-id> --resource-group <apim-rg> --service-name <apim> `
+  --search-resource-group <search-rg> --search-service <search> --tenant-id <tenant-id> `
+  --api-client-id <asr-api-id> --connector-client-id <asr-connector-id> `
+  --output-directory "<new-folder-outside-repo>"
+```
+
+Check that Search delegated consent and federation were verified, APIM has its reader
+role, and `/asrdocs-knowledge` targets only `asrdocs`. The connector requests
+`api://<asr-api-id>/access_as_user`, but APIM validates the v2 `aud` claim against the
+API **GUID**, not its `api://` URI. The API normally accepts only the dedicated connector.
+Both `SearchDocuments` and `GetItems` use the same OBO policy. The export directory
+must not contain earlier `apiDefinition.json` or `apiProperties.json` files.
+
+**Continue at [step 4](#4-publish-the-connector)** using that export. The shared
+`test-search-knowledge` command expects an Azure CLI caller and public HTTPS citations;
+use [the delegated ASR validation](#verify-document-access) instead.
+
+## Set up a shared index such as Kamervragen
+
+Steps 1-3 below are for the shared model only. Skip them if you completed A-C.
 
 ### 1. Register the API audience and the connector's OAuth client
 
@@ -368,7 +544,13 @@ dotnet run --project .\src\FoundryCopilotA2A.Cli -- test-search-knowledge `
 It checks OAuth rejection, all routes, projection, and that `/search` returns distinct HTTPS
 citation URLs.
 
+## Publish the connector and configure Copilot Studio
+
 ### 4. Publish the connector
+
+Use the export and registrations from **one** path. For the ACL example, use
+`ASR Docs Knowledge` as the connector display name and create a separate specialist
+agent with that name. Do not change the existing Kamervragen agent.
 
 ```powershell
 dotnet run --project .\src\FoundryCopilotA2A.Cli -- publish-search-connector `
@@ -390,8 +572,13 @@ Use a Microsoft Entra group for production:
 ```powershell
 dotnet run --project .\src\FoundryCopilotA2A.Cli -- share-connector `
   --environment-id <environment-id> --display-name "<connector display name>" `
-  --principal-id <entra-user-or-group-object-id> --principal-type Group
+  --principal-id <entra-group-object-id> --principal-type Group
 ```
+
+For ASR Docs the knowledge connector was shared with **ASR Docs Users**; the agent
+itself was limited to admin and rmeure. For individual sharing use a user object ID
+and `--principal-type User`. Confirm the saved connector has OBO enabled **before**
+adding it to any agent. Sharing is not a document grant.
 
 ### 5. Create the maker connection
 
@@ -412,7 +599,8 @@ The designer creates the agent's connection reference, which the YAML must name.
 
 ### 7. Replace the topic YAML
 
-In the code editor, replace everything with the following, keeping your `connectionReference`:
+In the new topic's code editor use this template, keeping your `connectionReference`.
+The mapping shown is for **ASR Docs**. For public URLs use the replacement below.
 
 ```yaml
 kind: AdaptiveDialog
@@ -422,7 +610,7 @@ beginDialog:
   intent: {}
   actions:
     - kind: InvokeConnectorAction
-      id: searchKamervragen
+      id: searchDocuments
       input:
         binding:
           query: =System.SearchQuery
@@ -437,17 +625,27 @@ beginDialog:
     - kind: SetVariable
       id: setSearchResults
       variable: System.SearchResults
-      value: =ForAll(Topic.SearchDocuments.value, {Content: content, ContentLocation: url, Title: title})
+      value: =ForAll(Topic.SearchDocuments.value, {Content: content, Title: title})
 inputType: {}
 outputType: {}
 ```
+
+For **Kamervragen** only, replace the `value` line with:
+
+```yaml
+      value: =ForAll(Topic.SearchDocuments.value, {Content: content, ContentLocation: url, Title: title})
+```
+
+ASR Docs has no `url` field. Use `Search ASR Docs` as the topic name and ask the agent
+to cite the returned filename and page, use only retrieved evidence and say when a source
+is unavailable. Search ACLs do not protect a linked file. Any later download endpoint
+must independently authorize the user; do not add anonymous URLs or long-lived SAS links.
 
 - `System.SearchQuery` is the rewritten, context-aware question, which suits semantic and
   vector search. `System.KeywordSearchQuery` is the keyword variant.
 - `top` can be 1–15. Copilot Studio uses at most 15 results across all knowledge topics.
 - `mode: Invoker` uses each user's connection, which on-behalf-of login creates from their
-  sign-in. To use the maker's connection instead, change the action's credentials in the
-  designer (finding 7).
+  sign-in. Keep **End user credentials** selected (finding 7).
 
 Close the code editor, open **Topic checker** and confirm **Errors (0)**. Give the topic a
 clear name, then **Save**.
@@ -461,7 +659,8 @@ turns use only the topic. Add the replacement first if the agent is published (f
 
 1. Start a new test session and ask a question the index can answer. Choose **Allow** if the
    consent card appears.
-2. Check that the answer cites the document links.
+2. Check that the answer cites the public links or, for ASR, filenames and page numbers
+   without download links. Reopen the saved topic and verify `Invoker` and the mapping.
 3. Confirm the call pattern in the APIM gateway logs: one `GET /search` per knowledge turn and
    no metadata or `GetItems` calls.
 
@@ -477,21 +676,214 @@ turns use only the topic. Add the replacement first if the agent is published (f
 
 ### 10. Publish and expose the agent
 
-Publish the agent. To call it from another agent through APIM A2A, add it to the adapter
-catalog and publish a specialist API as described in
-[the local Citadel guide](citadel-local.md#publish-an-existing-agent-as-a-separate-apim-a2a-api).
-Then enable the consent-card bypass on this agent (finding 7), and share the agent with its
-users. Share the calling agent's A2A connector with the same users too
-([setup step 10](copilot-studio-a2a-connections.md#setup)). With on-behalf-of login and
-shared connectors, a user who never connected gets a connection on first use without any
-card.
+For non-interactive calls, an authorized administrator must enable and verify the
+connector consent-card bypass on the **agent invoking the connector**. Use the Dataverse
+bot ID from its Overview URL, not the schema name. This suppresses a prompt, not Entra
+authentication, connector sharing or Search authorization.
+
+```powershell
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- set-connector-consent-bypass `
+  --tenant-id <tenant-id> --admin-client-id <admin-app-id> `
+  --environment-id <environment-id> --bot-id <specialist-bot-id> --enabled true
+
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- get-connector-consent-bypass `
+  --tenant-id <tenant-id> --admin-client-id <admin-app-id> `
+  --environment-id <environment-id> --bot-id <specialist-bot-id>
+```
+
+Publish the specialist and share it with the intended users as end users. Confirm
+organization-wide access remains off for the pilot. Test a **published** channel in
+a new conversation. Teams is optional: the ASR agent was published to Teams, but the
+second tester had no Teams license. Web evidence below is not a Teams test.
+
+## Orchestrator integration
+
+Skip this section for a standalone agent. For the existing web orchestrator, keep the
+**A2A connector** separate from the **knowledge connector** created in step 4.
+
+```text
+Orchestrator Chat -> APIM /hub -> handler -> Copilot Studio orchestrator
+  -> A2A connector -> APIM /copilot-studio-local/a2a-agents/asrdocs/a2a
+  -> adapter -> ASR Docs Knowledge -> knowledge connector
+  -> APIM /asrdocs-knowledge/search -> Search native ACLs
+```
+
+1. Check connected-agent entitlement and the [local adapter prerequisites](citadel-local.md#publish-an-existing-agent-as-a-separate-apim-a2a-api).
+   In the specialist's **Settings > Advanced > Metadata**, copy the environment ID and
+   schema name. Set both `AsrDocsEnvironmentId` and `AsrDocsSchemaName` in AppHost user
+   secrets. Append `asrdocs` to `CopilotStudioChainTargetAgent` without removing other
+   targets. Leave the two ASR settings unset for the existing mock setup.
+2. Start or restart the live AppHost. Verify the adapter, tunnel and `asrdocs` catalog
+   entry. Publish the target-specific APIM API using the **adapter** application ID:
+
+   ```powershell
+   dotnet run --project .\src\FoundryCopilotA2A.Cli -- configure-citadel `
+     --resource-group <apim-rg> --service-name <apim> --backend-url <https-adapter-base-url> `
+     --tenant-id <tenant-id> --api-client-id <adapter-api-id> `
+     --allowed-origins "<existing-approved-origins>" --agent-ids asrdocs
+   ```
+
+   For an existing CLI-owned root API, review its backend, path and origins before
+   adding `--replace`: it refreshes the root as well. Preserve custom `--api-id` and
+   `--api-path` values. Verify the card at
+   `https://<apim>.azure-api.net/<api-path>/a2a-agents/asrdocs/.well-known/agent-card.json`
+   advertises the target-specific runtime, not the hub or Search URL.
+3. Follow the [A2A registration and wizard steps](copilot-studio-a2a-connections.md#setup).
+   Create a dedicated **ASR Docs A2A** OAuth client, authorize it on the adapter API
+   and verify delegated consent. In the orchestrator's external Agent2Agent wizard
+   use the advertised endpoint and `api://<adapter-api-id>/access_as_user`.
+4. Select **Create**, then **stop before Next**. Run:
+
+   ```powershell
+   dotnet run --project .\src\FoundryCopilotA2A.Cli -- convert-connector-obo `
+     --environment-id <environment-id> --tenant-id <tenant-id> --display-name "ASR Docs A2A"
+   ```
+
+   Verify the single Entra authentication type and registered callback. Only then
+   select **Next**. The wizard snapshots SSO support; a late conversion may leave
+   `isSSOSupported: false`. See [the required order](silent-obo-connections.md#order-of-operations).
+5. Complete the maker connection, choose **End user credentials**, enable the connected
+   agent and share the A2A connector view-only as in step 4. A solution connector needs
+   a Dataverse group team for group sharing. In the pilot the two users were granted
+   view access individually. Verify the orchestrator's bypass using its own bot ID.
+6. Preserve existing routing instructions. Route only questions about the ASR corpus to
+   this specialist and preserve filename/page references in its replies. Republish the
+   specialist after topic edits and publish the orchestrator. Test in a fresh web chat.
+   Look for `POST /a2a-agents/asrdocs/a2a` and delegated Power Platform exchanges for
+   both agents in the same trace. These establish delegation, not document access.
+
+## Verify document access
+
+Use two independent checks. The topic calls `SearchDocuments` for a ranked subset.
+The validation panel calls `GetItems` directly to enumerate **all** accessible metadata.
+Neither check substitutes for the other.
+
+### Check the published agent
+
+Use separate signed-in sessions. Ask a natural-language question about the hockey rules,
+then one about the Elroq battery warranty and one specific to the Audi document. Require
+the correct filename and page for positive answers. Check that the other user's private
+source contributes no text or citation. A generic fallback is not proof of denial.
+
+In the December 14 web test, admin received both hockey sources (pages 9-10 and 22)
+and the Elroq warranty (page 3), with no Audi citation. The trace confirmed the native
+callback and two Power Platform OBO exchanges. The second tester reported hockey and
+Audi answers but no Skoda information. An earlier maker answer mixed in general knowledge;
+evaluate grounding separately from successful retrieval.
+
+### Build a trusted baseline without reindexing
+
+Use the same four original PDFs and extraction endpoint, not results from the index
+being tested. Preview, then repeat with `--apply` to authorize billable re-extraction.
+This command does not read or write Search.
+
+```powershell
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- baseline-asrdocs `
+  --directory .\search_docs --document-intelligence-endpoint https://<resource>.cognitiveservices.azure.com
+```
+
+Keep the two labeled `count:sha256` values separate. The CLI selects each user's two
+shared PDFs and one private PDF, sorts by chunk ID and hashes UTF-8 rows of
+`id<TAB>fileName<TAB>pageNumber` separated by LF. Matching this digest checks the
+complete metadata set, not the integrity of the text. Regenerate only after reviewing
+approved changes to the source corpus or chunking.
+
+### Enable the restricted dev check
+
+Use the existing CopilotFE SPA. Preview, review the two local accounts and repeat with
+`--apply`. This changes the ASR API policy and Entra configuration, not the index.
+
+```powershell
+dotnet run --project .\src\FoundryCopilotA2A.Cli -- configure-asrdocs-validation `
+  --subscription-id <subscription-id> --tenant-id <tenant-id> `
+  --resource-group <apim-rg> --service-name <apim> `
+  --api-client-id <asr-api-id> --connector-client-id <asr-connector-id> `
+  --spa-client-id <copilotfe-id> --admin-upn <admin-upn> --rmeure-upn <rmeure-upn> `
+  --admin-baseline "<admin-count:sha256>" --rmeure-baseline "<rmeure-count:sha256>"
+```
+
+The CLI creates or verifies **ASR Docs ACL Testers**, a static two-member group.
+Do not substitute the broad document audience. It preserves existing redirects, adds
+the localhost:5175 SPA redirects, preauthorizes the SPA for the ASR scope and enables
+security group claims on the resource. APIM requires both membership and one of the
+two object IDs for this client. Missing group claims, including overage, fail closed.
+The connector continues to use its own policy branch.
+
+Set `VITE_ASR_APIM_SERVICE=<apim-service-name>` and `VITE_ASR_API_CLIENT_ID=<asr-api-id>`
+in Knowledge Chat's ignored `.env.development.local`. Restart Vite if necessary. Use
+Entra mode at `http://localhost:5175`, not Orchestrator Chat on port 5174. MSAL requests
+a separate ASR token; neither the hub nor the normal chat token is valid for ASR.
+
+### Enumerate every page and interpret the report
+
+1. Sign in, open **Settings > General > ASR Docs access check**, choose page size **5**
+   and select **Run validation**. Keep the panel open. The only allowed SPA operation
+   is the metadata query below, with an approved page size and numeric offset:
+
+   ```http
+   GET /asrdocs-knowledge/datasets/default/tables/asrdocs/items?$top=5&$skip=0&$select=id,fileName,pageNumber&$orderby=id%20asc
+   ```
+
+2. The client checks each `@odata.nextLink` against the trusted origin, path, projection,
+   sort and next offset. Full pages require a continuation, even when the next page is
+   empty. Redirects, duplicates, unexpected fields, changed baselines and HTTP errors
+   cannot produce a pass. APIM returns only the signed-in tester's baseline.
+3. Require `passed: true`, three sources, matching counts and equal `digest` and
+   `expectedDigest`. Compare with the independent CLI output. **Download JSON** before
+   changing page size. Repeat with 1, 10, 25 and 100 on an unchanged index. Repeat under
+   the other account. Reports are client-generated evidence, not signed audit records.
+
+| Page size | Admin requests (Playwright) | Rmeure requests (user report) |
+| ---: | ---: | ---: |
+| 1 | 82, including an empty final page | Not verified |
+| 5 | 17 | 16 |
+| 10 | 9 | Not verified |
+| 25 | 4 | Not verified |
+| 100 | 1 | Not verified |
+
+**Results on 2026-12-14:** admin matched **81/81 chunks** across all five runs (two
+hockey PDFs and Elroq, no Audi). The `rmeure` JSON report at 10:23:04 UTC matched
+**77/77 chunks** (two hockey PDFs and Audi, no Elroq). Each matched its independent
+digest. These results cover `GetItems` for these accounts, not every user, every
+channel or every retrieval operation.
+
+## Production and rollback
+
+- **Before wider rollout:** verify direct `SearchDocuments` evidence for both private
+  sources, a third audience member with shared-only access through the normal connector,
+  and live denial of non-testers on the dev route. Missing-token requests to `/datasets`
+  and `/search` returned 401. Verify other authentication failures and failed OBO
+  independently; an error is not an empty authorized result.
+- **Lifecycle:** test grant removal and restoration on an isolated fixture, including
+  all chunks and group propagation. Check for cross-user caching. Retest by using a
+  different user, not by deleting existing connection bindings. Regression-test the
+  shared route and Azure-free mock.
+- **Operations:** replace the development tunnel with managed hosting. Local AppHost
+  settings do not update App Service. Review guest membership, least privilege, connector
+  credential rotation, capacity, recovery and answer grounding. Exclude tokens, private
+  text and sensitive queries from diagnostics and retained test evidence.
+- **Disable validation:** repeat `configure-asrdocs-validation` with only the subscription,
+  tenant, resource group, service name, API and connector IDs plus `--disable --apply`.
+  Remove the two local ASR variables. This restores connector-only APIM access, not
+  the original Entra settings. Review the group, preauthorization, group claims and
+  shared redirects separately. Redeploying `configure-asrdocs-knowledge` also resets
+  the API policy to connector-only.
+- **Roll back the specialist:** inventory the resources and grants first. Detach the
+  connected agent, restore routing and republish. With explicit approval, remove only
+  owned ASR resources and grants no longer needed. Preserve Kamervragen, shared APIM
+  identities and roles, unrelated registrations, and user connection bindings.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `ConnectorActionNotSupported` on the connector node, plus `PowerFxError` / "Identifier not recognized" on the `SetVariable` node | Stale connector snapshot without the action | Publish a connector under a new display name and move to it (finding 5) |
-| "Connect to continue" card instead of an answer through A2A or Direct Connect | The action uses end-user credentials | Consent-card bypass on the agent plus on-behalf-of login on the connector, or maker credentials (finding 7) |
+| "Connect to continue" card instead of an answer through A2A or Direct Connect | Incomplete end-user connection setup | Verify OBO, connector sharing and the invoking agent's consent-card bypass at both hops (finding 7); keep Invoker |
+| ASR connector gets 401 | Wrong audience, scope, tenant or client | Check the API GUID for v2 `aud`, the connector client ID and delegated `access_as_user` |
+| ASR validation fails or returns 403 | Missing tester claims, stale sign-in, wrong origin, policy reset or failed OBO | Verify group membership, sign in again, check the ASR policy and sanitized gateway status; never retry unfiltered |
+| No ASR panel | Wrong frontend, anonymous mode, production build or missing dev settings | Use the signed-in Knowledge Chat dev origin and verify both local variables |
+| Count or digest differs | Wrong baseline, stale chunks, changed grants or inconsistent pages | Stop acceptance; compare the approved source manifest, grants and ingestion history before changing the baseline |
+| Maker succeeds but published web chat falls back | Unpublished topic edits or a weak retrieval query | Republish the specialist, start a fresh chat and ask a natural-language question with a known answer |
 | "&lt;connector&gt; — Connect your account, then select Continue" for a new user, although on-behalf-of login and the bypass are on; its **Connect** link shows "Connector information unavailable" | The user can't view the connector, so Copilot Studio doesn't create the connection | `share-connector` for that user or their group, on every connector in the chain (finding 7) |
 | `publish-search-connector --on-behalf-of-login` reports the client isn't prepared | The connector client doesn't expose `access_as_user` to Azure API Connections | Run `enable-connector-obo --client-id <connector-client-id>` |
 | Native knowledge: "no supporting sources", gateway shows metadata calls but no `GetItems` | Table name isn't a Power Fx identifier | Expose an identifier table name and re-select the table (finding 2) |
@@ -502,6 +894,14 @@ card.
 | Graph or Power Platform calls fail with an old token after a policy change | Azure CLI cached a stale token | `az logout`, then `az login --use-device-code` |
 
 ## References
+
+- [Query-time ACL and RBAC enforcement](https://learn.microsoft.com/azure/search/search-query-access-control-rbac-enforcement)
+- [Index document ACLs with the push REST APIs](https://learn.microsoft.com/azure/search/search-index-access-control-lists-and-rbac-push-api)
+- [Document-level access control overview](https://learn.microsoft.com/azure/search/search-document-level-access-overview)
+- [Application-managed security filters](https://learn.microsoft.com/azure/search/search-security-trimming-for-azure-search)
+- [Microsoft identity platform OBO flow](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-on-behalf-of-flow)
+- [Silent per-user OBO connections](silent-obo-connections.md)
+- [Knowledge Chat validation](../src/FoundryCopilotA2A.KnowledgeChat/README.md#asr-docs-access-check)
 
 - [Connect to custom knowledge sources (`OnKnowledgeRequested`)](https://learn.microsoft.com/microsoft-copilot-studio/guidance/custom-knowledge-sources)
 - [Enhanced connectors](https://learn.microsoft.com/connectors/custom-connectors/enhanced-connectors)

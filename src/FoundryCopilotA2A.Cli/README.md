@@ -300,8 +300,9 @@ access with the intended users; a solution connector requires a Dataverse group 
 group sharing, or use `--principal-type User` for each named user. Verify consent bypass on
 both agents and publish both the specialist's latest knowledge configuration and the orchestrator.
 This requires the normal Copilot Studio connected-agent entitlement; APIM does not remove
-that requirement. See the [integration status](../../docs/asrdocs-implementation-plan.md#orchestrator-integration)
-for remaining live checks. Local AppHost settings do not update the separate App Service deployment.
+that requirement. See [orchestrator integration](../../docs/copilot-studio-ai-search-knowledge.md#orchestrator-integration)
+and [live ACL checks](../../docs/copilot-studio-ai-search-knowledge.md#verify-document-access).
+Local AppHost settings do not update the separate App Service deployment.
 
 The admin verification does not prove rmeure or a third tenant user's result set. Verify
 those through real delegated connector sessions after publication. The requested third-user
