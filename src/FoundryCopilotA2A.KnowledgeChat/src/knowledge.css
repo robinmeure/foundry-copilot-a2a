@@ -1,4 +1,8 @@
 /* Knowledge Chat additions on top of the shared chat stylesheet. */
+.asr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; }
+.asr-actions select { padding: 7px; border: 1px solid #868690; border-radius: 3px; font: inherit; }
+.asr-actions a { color: #745200; text-underline-offset: 3px; }
+.asr-actions + p { font-variant-numeric: tabular-nums; }
 .knowledge-sources { margin-bottom: 10px; font-size: 12px; color: var(--muted); }
 .knowledge-sources-heading { display: flex; align-items: center; gap: 8px; color: #505056; font-weight: 600; }
 .knowledge-sources-heading > span { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--muted); }

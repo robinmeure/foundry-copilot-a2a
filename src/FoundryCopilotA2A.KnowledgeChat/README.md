@@ -166,6 +166,22 @@ Conversation history is stored in browser local storage, scoped by account and K
 API URL. History saved by the former combined chatbot (on port 5174) is not migrated,
 because browser storage is per origin.
 
+## ASR Docs access check
+
+Optional, Entra development only at `http://localhost:5175`. After the
+[CLI setup](../FoundryCopilotA2A.Cli/README.md#asr-docs-validation-in-dev), set
+`VITE_ASR_APIM_SERVICE` (service name only) and `VITE_ASR_API_CLIENT_ID` (ASR API GUID)
+in the ignored `.env.development.local`. Use the approved CopilotFE SPA. Restart Vite
+if it has not reloaded the settings.
+
+Sign in as the tester, open **Settings > General > ASR Docs access check** and select
+**Run validation**. Keep the panel open. At page size 5 expect 17 requests for admin
+(81 chunks) or 16 for rmeure (77 chunks) for the original corpus. Download JSON before
+changing page size. Repeat with 1, 10, 25 and 100; the digest must be identical for
+the same account and unchanged corpus. Reports contain a tester label, time, counts and
+hashes, not tokens, filenames or document text. They are client-generated, not signed
+audit records. A denial or incomplete run is not evidence of a successful ACL check.
+
 ## Run
 
 The chat apps and their shared core form one npm workspace at the repository root:

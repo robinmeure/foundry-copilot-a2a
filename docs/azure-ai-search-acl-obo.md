@@ -1,9 +1,8 @@
 # Native Azure AI Search document ACLs with APIM and OBO
 
-Research checked 2026-12-10. This is a proposed extension, not a feature currently
-implemented by the CLI or the deployed knowledge API. The current flow authenticates the
-Search request as APIM's managed identity, so all callers can retrieve the same indexed
-content. Native Search permission filtering can add per-user document authorization without
+Research checked 2026-12-10. The existing Kamervragen path still uses shared Search access.
+An isolated `asrdocs` implementation is in progress; cloud resources have not yet been
+provisioned. Native Search permission filtering adds per-user document authorization without
 changing the Copilot Studio topic contract.
 
 See the [Copilot Studio AI Search knowledge guide](copilot-studio-ai-search-knowledge.md)
@@ -72,6 +71,12 @@ must be propagated to all affected chunks. Keep permission fields non-retrievabl
 production, and ensure the ingestion pipeline derives grants from a trusted source rather
 than ordinary document content.
 
+The current Microsoft guidance documents Entra user/group object IDs and the special value
+`none` (or an empty list) for no grant; it does not document a wildcard `"all"` user ID.
+Represent tenant-wide access with a dynamic Entra security group for enabled tenant users,
+and place its object ID in `groupIds`. Search still requires a delegated user token in
+`x-ms-query-source-authorization` to evaluate that user's group memberships.
+
 ## OBO and APIM implications
 
 The existing connector OBO exchange ends with a token for the knowledge API. Search's
@@ -85,14 +90,14 @@ untrusted caller. The API registration created for this repo currently defines t
 `access_as_user` scope and does not create the credential or downstream permission needed
 for this second exchange.
 
-The current APIM `authentication-managed-identity` policy only obtains the identity used to
+The existing APIM `authentication-managed-identity` policy only obtains the identity used to
 call the Search backend; it does not exchange the incoming user's token on their behalf.
-Implement the second exchange in a trusted middle-tier component or explicitly design and
-secure an APIM token-exchange policy, including confidential-client credential storage and
-token handling. Do not assume the managed-identity backend policy performs OBO. Before
-implementation, prove that the tenant's Search resource and consent configuration support
-issuing the required delegated token and that the direct index Search endpoint accepts it
-for permission evaluation.
+The isolated ASR Docs policy therefore performs a second OBO exchange using a confidential
+knowledge API registration federated to APIM's managed identity. It sends the resulting
+delegated Search token only in `x-ms-query-source-authorization`; the backend's
+`Authorization` continues to use APIM's Search-authorized managed identity. No client
+secret is required. The dedicated API validates its tenant, audience, connector client and
+delegated scope; an OBO error returns a denial and never retries unfiltered.
 
 The Search API version used by the current policy is `2024-07-01`. The native ACL query
 documentation reviewed for this design identifies REST API `2026-10-01` as the GA version

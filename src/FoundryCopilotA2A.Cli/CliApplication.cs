@@ -80,6 +80,16 @@ internal sealed class CliApplication(CliContext context)
                 "configure-search-knowledge" => await SearchKnowledgeCommands.ConfigureAsync(context, commandArguments, cancellationToken),
                 "publish-search-connector" => await SearchKnowledgeCommands.PublishAsync(context, commandArguments, cancellationToken),
                 "test-search-knowledge" => await SearchKnowledgeCommands.TestAsync(context, commandArguments, cancellationToken),
+                "ensure-asrdocs-audience-group" => await AsrDocsCommands.EnsureAudienceGroupAsync(
+                    context, commandArguments, cancellationToken),
+                "configure-asrdocs-obo" => await AsrDocsCommands.ConfigureOboIdentityAsync(
+                    context, commandArguments, cancellationToken),
+                "configure-asrdocs-knowledge" => await AsrDocsCommands.ConfigureApiAsync(
+                    context, commandArguments, cancellationToken),
+                "baseline-asrdocs" => await AsrDocsCommands.BaselineAsync(context, commandArguments, cancellationToken),
+                "configure-asrdocs-validation" => await AsrDocsCommands.ConfigureValidationAsync(context, commandArguments, cancellationToken),
+                "provision-asrdocs" => await AsrDocsCommands.ProvisionIndexAsync(
+                    context, commandArguments, cancellationToken),
                 "new-skill" => await SkillCommands.NewAsync(context, commandArguments, cancellationToken),
                 "validate-skills" => await SkillCommands.ValidateAsync(context, commandArguments, cancellationToken),
                 "start-tunnel" => await RuntimeCommands.StartTunnelAsync(
@@ -206,6 +216,18 @@ internal sealed class CliApplication(CliContext context)
                             Create a Power Platform enhanced connector and register its OAuth callback.
               test-search-knowledge
                             Verify OAuth and enhanced knowledge discovery/query through APIM.
+              ensure-asrdocs-audience-group
+                            Preview or create the approved dynamic tenant-user security group.
+              configure-asrdocs-obo
+                            Grant Search delegated access and federate the APIM identity for downstream OBO.
+              configure-asrdocs-knowledge
+                            Preview or configure the dedicated ACL-enforcing ASR Docs APIM API and connector export.
+              baseline-asrdocs
+                            Re-extract metadata fingerprints without accessing Search.
+              configure-asrdocs-validation
+                            Enable or disable the restricted Knowledge Chat validation path.
+              provision-asrdocs
+                            Extract the four planned PDFs and create or resume the ACL-enabled asrdocs index.
               new-skill     Scaffold a Knowledge API skill folder for an APIM agent, Search index or Graph source.
               validate-skills
                             Validate the Knowledge API skill folders without starting the API.
@@ -290,6 +312,57 @@ internal sealed class CliApplication(CliContext context)
                 """,
             "test-search-knowledge" =>
                 "test-search-knowledge --gateway-url <https-apim-api-base> --api-client-id <id> --index <index>",
+            "ensure-asrdocs-audience-group" =>
+                """
+                ensure-asrdocs-audience-group [--apply]
+
+                Creates or verifies the dynamic 'ASR Docs Users' security group for enabled tenant user accounts.
+                Preview by default. Check dynamic membership processing before publishing the connector.
+                """,
+            "configure-asrdocs-obo" =>
+                """
+                configure-asrdocs-obo --api-client-id <knowledge-api-application-id>
+                    --managed-identity-principal-id <apim-system-identity-object-id> [--apply]
+
+                Preview by default. With --apply, adds only Azure AI Search's user_impersonation delegated
+                permission, verifies tenant-wide admin consent, and adds a named managed-identity
+                federated credential to the confidential knowledge API app. No client secret is created.
+                """,
+            "configure-asrdocs-knowledge" =>
+                """
+                configure-asrdocs-knowledge --subscription-id <id> --resource-group <apim-rg>
+                    --service-name <apim> --search-resource-group <search-rg> --search-service <search>
+                    --tenant-id <id> --api-client-id <knowledge-api-app-id>
+                    --connector-client-id <connector-oauth-app-id> --output-directory <new-directory> [--apply]
+
+                Preview by default. With --apply, configures only the owned /asrdocs-knowledge API.
+                The API validates the tenant, knowledge API audience, connector client and delegated scope.
+                SearchDocuments and GetItems perform a fail-closed OBO exchange for Search and overwrite
+                the query-source token header. The APIM managed identity separately authenticates to Search.
+                """,
+            "baseline-asrdocs" => "baseline-asrdocs --document-intelligence-endpoint <url> [--directory search_docs] [--apply]",
+            "configure-asrdocs-validation" =>
+                """
+                configure-asrdocs-validation --subscription-id <id> --resource-group <apim-rg>
+                    --service-name <apim> --tenant-id <id> --api-client-id <knowledge-api-app-id>
+                    --connector-client-id <connector-oauth-app-id> [--apply]
+                    (--disable | --spa-client-id <id> --admin-upn <upn> --rmeure-upn <upn>
+                     --admin-baseline <count:sha256> --rmeure-baseline <count:sha256>)
+                --disable restores only the connector-only API policy. Entra configuration is retained.
+                """,
+            "provision-asrdocs" =>
+                """
+                provision-asrdocs --search-endpoint <https-search-root>
+                    --document-intelligence-endpoint <https-resource-root>
+                    --rmeure-upn <user-principal-name> --admin-upn <user-principal-name>
+                    --audience-group-id <group-object-id> [--directory <search_docs>] [--apply]
+
+                Preview by default. With --apply, extracts the exact four planned PDFs using the configured
+                Azure AI Services Document Intelligence resource, resolves both ACL users and verifies the
+                dynamic audience group, then creates or resumes only the owned 'asrdocs' ACL index.
+                Chunks receive either the audience group grant or their single-user grant. No extracted text
+                is printed. The group ID comes from ensure-asrdocs-audience-group.
+                """,
             "configure-search-knowledge" =>
                 """
                 configure-search-knowledge --subscription-id <id> --resource-group <apim-rg> --service-name <apim>

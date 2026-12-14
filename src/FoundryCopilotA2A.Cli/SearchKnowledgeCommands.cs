@@ -129,7 +129,7 @@ internal static class SearchKnowledgeCommands
         return 0;
     }
 
-    private static async Task PutOperationAsync(CliContext context, string token, string apiUrl,
+    internal static async Task PutOperationAsync(CliContext context, string token, string apiUrl,
         (string Id, string Path) route, string policy, CancellationToken ct)
     {
         var parameters = new JsonArray();
@@ -380,7 +380,7 @@ internal static class SearchKnowledgeCommands
             : result.StandardOutput.Trim();
     }
 
-    private static async Task PutPolicyAsync(CliContext context, string token, string url, string xml, CancellationToken ct)
+    internal static async Task PutPolicyAsync(CliContext context, string token, string url, string xml, CancellationToken ct)
     {
         await RestAsync(context, token, HttpMethod.Put, url + "/policies/policy" + Version,
             new JsonObject { ["properties"] = new JsonObject { ["format"] = "rawxml", ["value"] = xml } }, ct);

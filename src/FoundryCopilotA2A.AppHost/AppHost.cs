@@ -271,6 +271,24 @@ if (useLiveBackend)
             "CopilotStudio__Agents__kamervragen-knowledge-v3__DirectConnectUrl",
             kamervragenKnowledgeV3DirectConnectUrl);
 
+    var asrDocsEnvironmentId = builder.Configuration["AsrDocsEnvironmentId"];
+    var asrDocsSchemaName = builder.Configuration["AsrDocsSchemaName"];
+    if (!string.IsNullOrWhiteSpace(asrDocsEnvironmentId) ||
+        !string.IsNullOrWhiteSpace(asrDocsSchemaName))
+    {
+        if (string.IsNullOrWhiteSpace(asrDocsEnvironmentId) ||
+            string.IsNullOrWhiteSpace(asrDocsSchemaName))
+        {
+            throw new InvalidOperationException(
+                "AsrDocsEnvironmentId and AsrDocsSchemaName must both be configured.");
+        }
+
+        adapter
+            .WithEnvironment("CopilotStudio__Agents__asrdocs__DisplayName", "ASR Docs Knowledge")
+            .WithEnvironment("CopilotStudio__Agents__asrdocs__EnvironmentId", asrDocsEnvironmentId)
+            .WithEnvironment("CopilotStudio__Agents__asrdocs__SchemaName", asrDocsSchemaName);
+    }
+
     adapter
         .WithEnvironment(
             "CopilotStudio__Agents__orchestrator__DisplayName",

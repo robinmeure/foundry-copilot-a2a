@@ -11,6 +11,17 @@ const live = {
 const anonymous = { VITE_KNOWLEDGE_BASE_URL: 'http://localhost:5100', VITE_KNOWLEDGE_CHAT_AUTH_MODE: 'anonymous' }
 const read = (env, dev = true, origin = 'http://localhost:5175') => readKnowledgeChatConfig(env, dev, origin)
 
+test('ASR requires a separate audience and is limited to the local Entra dev origin', () => {
+  const settings = { VITE_ASR_APIM_SERVICE: 'example', VITE_ASR_API_CLIENT_ID: '11111111-1111-1111-1111-111111111111' }
+  const env = { ...live, ...settings }
+  assert.equal(read(env).validation.scope, `api://${settings.VITE_ASR_API_CLIENT_ID}/access_as_user`)
+  assert.equal(read(env, false).validation, undefined)
+  assert.equal(read(env, true, 'http://localhost:5174').validation, undefined)
+  assert.equal(read({ ...anonymous, ...settings }).validation, undefined)
+  assert.throws(() => read({ ...env, VITE_KNOWLEDGE_API_CLIENT_ID: settings.VITE_ASR_API_CLIENT_ID }), /separate/)
+  assert.throws(() => read({ ...env, VITE_ASR_APIM_SERVICE: 'example.org/' }), /VITE_ASR_APIM_SERVICE/)
+})
+
 test('the Knowledge API URL is required and normalized', () => {
   assert.throws(() => read({ ...live, VITE_KNOWLEDGE_BASE_URL: '' }), /^Error: Set VITE_KNOWLEDGE_BASE_URL to the Knowledge API URL\.$/)
   assert.throws(() => read({ ...live, VITE_KNOWLEDGE_BASE_URL: undefined }), /VITE_KNOWLEDGE_BASE_URL/)

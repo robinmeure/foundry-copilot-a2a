@@ -314,6 +314,80 @@ internal static class SearchKnowledgeContract
             new XElement("outbound", new XElement("base")),
             new XElement("on-error", new XElement("base"))).ToString();
 
+    // The ASR Docs API issues v2 tokens: the audience is the app ID, not the scope's App ID URI.
+    internal sealed record ValidationClient(string Spa, string Group, string Admin, string Rmeure,
+        string AdminBaseline, string RmeureBaseline);
+    internal const string ValidationOrigin = "http://localhost:5175";
+
+    internal static string AclApiPolicy(string tenant, string apiClientId, string connectorClientId,
+        ValidationClient? validation = null)
+    {
+        var policy = new XElement("policies",
+            new XElement("inbound",
+            new XElement("base"),
+            new XElement("validate-azure-ad-token",
+                new XAttribute("tenant-id", tenant),
+                new XAttribute("header-name", "Authorization"),
+                new XAttribute("failed-validation-httpcode", "401"),
+                new XAttribute("failed-validation-error-message", "A delegated ASR Docs token is required."),
+                new XAttribute("output-token-variable-name", "asrDocsCaller"),
+                new XElement("client-application-ids", new XElement("application-id", connectorClientId)),
+                new XElement("audiences", new XElement("audience", apiClientId)),
+                new XElement("required-claims",
+                    new XElement("claim", new XAttribute("name", "scp"), new XAttribute("match", "any"),
+                        new XAttribute("separator", " "), new XElement("value", "access_as_user")),
+                    new XElement("claim", new XAttribute("name", "tid"), new XAttribute("match", "all"),
+                        new XElement("value", tenant))))),
+            new XElement("backend", new XElement("base")),
+            new XElement("outbound", new XElement("base")),
+            new XElement("on-error", new XElement("base")));
+        if (validation is not { } v) return policy.ToString();
+
+        const string header = "X-ASR-Baseline";
+        var inbound = policy.Element("inbound")!;
+        inbound.AddFirst(new XElement("cors",
+            new XElement("allowed-origins", new XElement("origin", ValidationOrigin)),
+            new XElement("allowed-methods", new XElement("method", "GET")),
+            new XElement("allowed-headers", new XElement("header", "Authorization")),
+            new XElement("expose-headers", new XElement("header", header))));
+        inbound.Descendants("client-application-ids").Single().Add(new XElement("application-id", v.Spa));
+        var query = DecodedQuery();
+        query.SetAttributeValue("name", "validationQuery");
+        inbound.Add(new XElement("choose", new XElement("when",
+            new XAttribute("condition", $"@(((Jwt)context.Variables[\"asrDocsCaller\"]).Claims.GetValueOrDefault(\"azp\", \"\") != \"{connectorClientId}\")"),
+            query,
+            new XElement("set-variable", new XAttribute("name", "validationOrigin"), new XAttribute("value", ValidationOrigin)),
+            new XElement("set-variable", new XAttribute("name", "rejectValidation"), new XAttribute("value", $$"""
+                @{
+                    var claims = ((Jwt)context.Variables["asrDocsCaller"]).Claims;
+                    var oid = claims.GetValueOrDefault("oid", "");
+                    var q = JObject.Parse((string)context.Variables["validationQuery"]);
+                    return claims.GetValueOrDefault("azp", "") != "{{v.Spa}}"
+                        || !claims.ContainsKey("groups") || !claims["groups"].Contains("{{v.Group}}")
+                        || (oid != "{{v.Admin}}" && oid != "{{v.Rmeure}}")
+                        || context.Request.Headers.GetValueOrDefault("Origin", "") != (string)context.Variables["validationOrigin"]
+                        || context.Operation.Id != "GetItems" || context.Request.Method != "GET"
+                        || context.Request.OriginalUrl.Path != "/asrdocs-knowledge/datasets/default/tables/asrdocs/items"
+                        || q.Count != 4 || (string)q["$select"] != "id,fileName,pageNumber"
+                        || (string)q["$orderby"] != "id asc"
+                        || !new[] { "1", "5", "10", "25", "100" }.Contains((string)q["$top"])
+                        || !System.Text.RegularExpressions.Regex.IsMatch((string)q["$skip"] ?? "", "^[0-9]{1,5}$");
+                }
+                """)),
+            new XElement("choose", new XElement("when", new XAttribute("condition", "@((bool)context.Variables[\"rejectValidation\"])"),
+                new XElement("return-response", new XElement("set-status",
+                    new XAttribute("code", 403), new XAttribute("reason", "Validation not permitted"))))),
+            new XElement("set-variable", new XAttribute("name", "validationBaseline"),
+                new XAttribute("value", $"@(((Jwt)context.Variables[\"asrDocsCaller\"]).Claims.GetValueOrDefault(\"oid\", \"\") == \"{v.Admin}\" ? \"admin:{v.AdminBaseline}\" : \"rmeure:{v.RmeureBaseline}\")")))));
+        policy.Element("outbound")!.Add(new XElement("choose", new XElement("when",
+            new XAttribute("condition", "@(context.Variables.ContainsKey(\"validationBaseline\"))"),
+            new XElement("set-header", new XAttribute("name", header), new XAttribute("exists-action", "override"),
+                new XElement("value", "@((string)context.Variables[\"validationBaseline\"])")),
+            new XElement("set-header", new XAttribute("name", "Cache-Control"), new XAttribute("exists-action", "override"),
+                new XElement("value", "no-store")))));
+        return policy.ToString();
+    }
+
     internal static (string[] Audiences, string[] ClientIds) AcceptedCallers(string policy)
     {
         var validator = XElement.Parse(policy).Descendants("validate-azure-ad-token").SingleOrDefault();
@@ -325,8 +399,11 @@ internal static class SearchKnowledgeContract
     }
 
     internal static string OperationPolicy(string operation, string endpoint, string index,
-        SearchKnowledgeColumn[] columns, SearchKnowledgeProfile profile)
+        SearchKnowledgeColumn[] columns, SearchKnowledgeProfile profile, bool enforceAcl = false,
+        string? tenantId = null, string? oboClientId = null)
     {
+        if (enforceAcl && (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(oboClientId)))
+            throw new CliException("ACL-enforced Search policies require the tenant and OBO client IDs.");
         var inbound = new XElement("inbound", new XElement("base"));
         if (operation is "GetTables" or "GetTable" or "GetItems")
         {
@@ -454,7 +531,8 @@ internal static class SearchKnowledgeContract
                     return body.ToString();
                 }
                 """));
-            inbound.Add(SearchBackend(endpoint, index));
+            if (enforceAcl) inbound.Add(ExchangeSearchToken(tenantId!, oboClientId!));
+            foreach (var policy in SearchBackend(endpoint, index, enforceAcl)) inbound.Add(policy);
             outbound.Add(new XElement("choose", new XElement("when",
                 new XAttribute("condition", "@(context.Response.StatusCode == 200)"),
                 new XElement("set-body", """
@@ -523,7 +601,8 @@ internal static class SearchKnowledgeContract
                     return body.ToString();
                 }
                 """));
-            inbound.Add(SearchBackend(endpoint, index));
+            if (enforceAcl) inbound.Add(ExchangeSearchToken(tenantId!, oboClientId!));
+            foreach (var policy in SearchBackend(endpoint, index, enforceAcl)) inbound.Add(policy);
             var url = profile.Url is null ? "(string)null" : $"(string)hit[\"{profile.Url}\"]";
             var key = profile.Key is null ? "(string)null" : $"(string)hit[\"{profile.Key}\"]";
             outbound.Add(new XElement("choose", new XElement("when",
@@ -582,17 +661,91 @@ internal static class SearchKnowledgeContract
             new XElement("set-body",
                 "@(new JObject(new JProperty(\"error\", (string)context.Variables[\"queryError\"])).ToString())"))));
 
-    private static XElement[] SearchBackend(string endpoint, string index) =>
-    [
-        new("set-method", "POST"),
-        new("set-backend-service", new XAttribute("base-url", endpoint)),
-        new("rewrite-uri", new XAttribute("template", $"/indexes/{index}/docs/search?api-version=2024-07-01"),
-            new XAttribute("copy-unmatched-params", "false")),
-        new("set-header", new XAttribute("name", "api-key"), new XAttribute("exists-action", "delete")),
-        new("set-header", new XAttribute("name", "Content-Type"), new XAttribute("exists-action", "override"),
-            new XElement("value", "application/json")),
-        new("authentication-managed-identity", new XAttribute("resource", "https://search.azure.com"))
-    ];
+    private static XElement[] SearchBackend(string endpoint, string index, bool enforceAcl = false)
+    {
+        var backend = new List<XElement>
+        {
+            new("set-method", "POST"),
+            new("set-backend-service", new XAttribute("base-url", endpoint)),
+            new("rewrite-uri", new XAttribute("template",
+                $"/indexes/{index}/docs/search?api-version={(enforceAcl ? "2026-10-01" : "2024-07-01")}"),
+                new XAttribute("copy-unmatched-params", "false")),
+            new("set-header", new XAttribute("name", "api-key"), new XAttribute("exists-action", "delete")),
+            new("set-header", new XAttribute("name", "Content-Type"), new XAttribute("exists-action", "override"),
+                new XElement("value", "application/json"))
+        };
+        if (enforceAcl)
+        {
+            backend.Add(new XElement("set-header",
+                new XAttribute("name", "x-ms-enable-elevated-read"),
+                new XAttribute("exists-action", "delete")));
+            backend.Add(new XElement("set-header",
+                new XAttribute("name", "x-ms-query-source-authorization"),
+                new XAttribute("exists-action", "delete")));
+            backend.Add(new XElement("set-header",
+                new XAttribute("name", "x-ms-query-source-authorization"),
+                new XAttribute("exists-action", "override"),
+                new XElement("value", "@((string)context.Variables[\"asrDocsSearchUserToken\"])")));
+        }
+        backend.Add(new XElement("authentication-managed-identity",
+            new XAttribute("resource", "https://search.azure.com")));
+        return backend.ToArray();
+    }
+
+    private static XElement ExchangeSearchToken(string tenantId, string oboClientId)
+    {
+        var policy = new XElement("choose",
+            new XElement("when",
+                new XAttribute("condition", "@(!context.Variables.ContainsKey(\"asrDocsSearchUserToken\"))"),
+                new XElement("authentication-managed-identity",
+                    new XAttribute("resource", "api://AzureADTokenExchange"),
+                    new XAttribute("output-token-variable-name", "asrDocsClientAssertion"),
+                    new XAttribute("ignore-error", "false")),
+                new XElement("send-request",
+                    new XAttribute("mode", "new"),
+                    new XAttribute("response-variable-name", "asrDocsOboResponse"),
+                    new XAttribute("timeout", "20"),
+                    new XAttribute("ignore-error", "true"),
+                    new XElement("set-url", $"https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token"),
+                    new XElement("set-method", "POST"),
+                    new XElement("set-header", new XAttribute("name", "Content-Type"), new XAttribute("exists-action", "override"),
+                        new XElement("value", "application/x-www-form-urlencoded")),
+                    new XElement("set-body", """
+                        @{
+                            var caller = context.Request.Headers.GetValueOrDefault("Authorization", "").Split(' ').Last();
+                            var assertion = (string)context.Variables["asrDocsClientAssertion"];
+                            return "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer"
+                                + "&client_id=" + System.Net.WebUtility.UrlEncode("__API_CLIENT_ID__")
+                                + "&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+                                + "&client_assertion=" + System.Net.WebUtility.UrlEncode(assertion)
+                                + "&assertion=" + System.Net.WebUtility.UrlEncode(caller)
+                                + "&scope=" + System.Net.WebUtility.UrlEncode("https://search.azure.com/.default")
+                                + "&requested_token_use=on_behalf_of";
+                        }
+                        """)),
+                new XElement("choose",
+                    new XElement("when",
+                        new XAttribute("condition", "@(!context.Variables.ContainsKey(\"asrDocsOboResponse\") || ((IResponse)context.Variables[\"asrDocsOboResponse\"]).StatusCode != 200)"),
+                        DelegationFailed()),
+                    new XElement("otherwise",
+                        new XElement("set-variable",
+                            new XAttribute("name", "asrDocsSearchUserToken"),
+                            new XAttribute("value", "@((string)((IResponse)context.Variables[\"asrDocsOboResponse\"]).Body.As<JObject>(preserveContent: true)[\"access_token\"] ?? \"\")")),
+                        new XElement("choose",
+                            new XElement("when",
+                                new XAttribute("condition", "@((string)context.Variables[\"asrDocsSearchUserToken\"] == \"\")"),
+                                DelegationFailed()))))));
+        var body = policy.Descendants("set-body")
+            .Single(element => element.Value.Contains("__API_CLIENT_ID__", StringComparison.Ordinal));
+        body.Value = body.Value.Replace("__API_CLIENT_ID__", oboClientId, StringComparison.Ordinal);
+        return policy;
+    }
+
+    private static XElement DelegationFailed() =>
+        new("return-response",
+            new XElement("set-status", new XAttribute("code", "403"), new XAttribute("reason", "Delegation failed")),
+            JsonContentType(),
+            new XElement("set-body", """{"error":"delegation_failed","message":"The delegated Search token could not be obtained."}"""));
 
     private static XElement ReturnResponse(int code, string body) => new("return-response",
         new XElement("set-status", new XAttribute("code", code), new XAttribute("reason", code == 200 ? "OK" : "Not Found")),
