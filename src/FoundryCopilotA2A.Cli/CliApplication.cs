@@ -79,6 +79,7 @@ internal sealed class CliApplication(CliContext context)
                 "share-connector" => await ConnectorOboCommands.ShareAsync(context, commandArguments, cancellationToken),
                 "configure-search-knowledge" => await SearchKnowledgeCommands.ConfigureAsync(context, commandArguments, cancellationToken),
                 "publish-search-connector" => await SearchKnowledgeCommands.PublishAsync(context, commandArguments, cancellationToken),
+                "diagnose-search-obo" => await ConnectorOboCommands.DiagnoseSearchAsync(context, commandArguments, cancellationToken),
                 "test-search-knowledge" => await SearchKnowledgeCommands.TestAsync(context, commandArguments, cancellationToken),
                 "ensure-acldocs-audience-group" => await AclDocsCommands.EnsureAudienceGroupAsync(
                     context, commandArguments, cancellationToken),
@@ -214,6 +215,8 @@ internal sealed class CliApplication(CliContext context)
                             Preview or publish a read-only enhanced Search API in existing APIM.
               publish-search-connector
                             Create a Power Platform enhanced connector and register its OAuth callback.
+              diagnose-search-obo
+                            Inspect Search connector OBO prerequisites and user connections without changes.
               test-search-knowledge
                             Verify OAuth and enhanced knowledge discovery/query through APIM.
               ensure-acldocs-audience-group
@@ -382,6 +385,26 @@ internal sealed class CliApplication(CliContext context)
                 Grants APIM's existing system identity Search Index Data Reader at Search service scope.
                 Exports secretless enhanced connector files. Requires semantic configuration named 'semantic'.
                 """,
+            "diagnose-search-obo" =>
+#if SEARCH_DIAGNOSTICS
+                """
+                SearchOboDiagnostics.exe --tenant-id <tenant-guid> --admin-client-id <public-client-guid>
+                    --environment-id <guid> --user-id <affected-user-Entra-object-guid>
+                    (--display-name <connector-display-name> | --connector-name <shared_resource_name>)
+
+                Read-only. Sign in as an administrator in the browser. No Azure CLI or .NET installation needed.
+                Run before and after a test-pane question without clicking Create. CHECK means manual verification.
+                """,
+#else
+                """
+                diagnose-search-obo --environment-id <guid> --user-id <Entra-object-guid>
+                    (--display-name <connector-display-name> | --connector-name <shared_resource_name>)
+                    [--tenant-id <tenant-guid> --admin-client-id <public-client-guid>]
+
+                Read-only. Uses Azure CLI unless both browser sign-in options are provided.
+                Requires Power Platform admin and Graph read access. Does not create or repair connections.
+                """,
+#endif
             "publish-search-connector" =>
                 """
                 publish-search-connector --directory <export-directory> --environment-id <guid>

@@ -16,6 +16,21 @@ public sealed class SearchKnowledgeTests
     private static readonly SearchKnowledgeProfile Profile = new("id", "soort", "content", null, ["contentVector"]);
 
     [Fact]
+    public void ConnectionCheckExcludesMakerAndOtherConnectorVersions()
+    {
+        var response = JsonNode.Parse("""
+            {"value":[
+              {"properties":{"apiId":"/apis/shared_search","createdBy":{"id":"maker"}}},
+              {"properties":{"apiId":"/apis/shared_search_v2","createdBy":{"id":"user"}}},
+              {"properties":{"apiId":"/apis/SHARED_SEARCH","createdBy":{"id":"USER"},"createdTime":"today"}}
+            ]}
+            """)!.AsObject();
+        var match = Assert.Single(ConnectorOboCommands.UserConnections(response, "shared_search", "user"));
+        Assert.Equal("today", match["createdTime"]!.GetValue<string>());
+        Assert.Empty(ConnectorOboCommands.UserConnections(response, "shared_search", "first-use"));
+    }
+
+    [Fact]
     public void MetadataAdvertisesTextSearchOnlyOnSearchableColumns()
     {
         var metadata = SearchKnowledgeContract.TableMetadata("questions", Columns);

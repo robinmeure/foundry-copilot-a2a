@@ -15,4 +15,10 @@ using var httpClient = new HttpClient
 var application = new CliApplication(
     new CliContext(Console.Out, Console.Error, new ProcessRunner(), httpClient));
 
+#if SEARCH_DIAGNOSTICS
+return await application.RunAsync(args.Length == 0 || args is ["-h" or "help"]
+    ? ["diagnose-search-obo", "--help"]
+    : ["diagnose-search-obo", .. args], cancellation.Token);
+#else
 return await application.RunAsync(args, cancellation.Token);
+#endif

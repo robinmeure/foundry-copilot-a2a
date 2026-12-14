@@ -6,6 +6,21 @@ namespace FoundryCopilotA2A.Cli.Tests;
 
 public class CliApplicationTests
 {
+    [Theory]
+    [InlineData("--tenant-id", "--admin-client-id")]
+    [InlineData("--admin-client-id", "--tenant-id")]
+    public async Task SearchDiagnosticRequiresBothBrowserOptionsWithoutFallingBackToAzureCli(
+        string supplied, string missing)
+    {
+        var (application, _, error) = CreateApplication();
+        var result = await application.RunAsync(
+            ["diagnose-search-obo", "--environment-id", Guid.NewGuid().ToString(),
+             "--user-id", Guid.NewGuid().ToString(), "--display-name", "Search",
+             supplied, Guid.NewGuid().ToString()], CancellationToken.None);
+        Assert.Equal(2, result);
+        Assert.Contains(missing, error.ToString());
+    }
+
     [Fact]
     public async Task HelpListsTheReplacementCommands()
     {

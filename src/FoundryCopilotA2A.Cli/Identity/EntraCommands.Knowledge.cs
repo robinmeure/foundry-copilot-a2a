@@ -46,7 +46,7 @@ internal static partial class EntraCommands
         }
     }
 
-    private static async Task<string?> ServicePrincipalIdAsync(CliContext context, string token, string appId, CancellationToken ct) =>
+    internal static async Task<string?> ServicePrincipalIdAsync(CliContext context, string token, string appId, CancellationToken ct) =>
         (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get,
             $"https://graph.microsoft.com/v1.0/servicePrincipals(appId='{appId}')?$select=id", null, ct, allowMissing: true))
         ?["id"]?.GetValue<string>();

@@ -340,8 +340,99 @@ internal static class ConnectorOboCommands
         return 0;
     }
 
-    private static async Task<string> ConnectorNameAsync(
-        CliContext context, CommandArguments args, string powerAppsToken, string filter, CancellationToken ct)
+    public static async Task<int> DiagnoseSearchAsync(CliContext context, CommandArguments args, CancellationToken ct)
+    {
+        args.EnsureOnly("environment-id", "connector-name", "display-name", "user-id", "tenant-id", "admin-client-id", "help");
+        var environment = RequireGuid(args, "environment-id");
+        var user = RequireGuid(args, "user-id");
+        ValidateConnectorSelector(args);
+        var filter = Uri.EscapeDataString($"environment eq '{environment}'");
+        string powerApps;
+        string? graph = null;
+#if !SEARCH_DIAGNOSTICS
+        if (!args.Has("tenant-id") && !args.Has("admin-client-id"))
+            powerApps = await SearchKnowledgeCommands.TokenAsync(context, "https://service.powerapps.com/", ct);
+        else
+#endif
+            (powerApps, graph) = await InteractiveAuth.AcquireDiagnosticTokensAsync(context,
+                RequireGuid(args, "tenant-id"), RequireGuid(args, "admin-client-id"), ct);
+        var name = await ConnectorNameAsync(context, args, powerApps, filter, ct);
+        var url = $"{ApiRoot}/apis/{name}";
+        var query = $"?api-version=2016-11-01&$filter={filter}";
+        var failed = false;
+        void Check(bool ok, string label)
+        {
+            context.Out.WriteLine($"[{(ok ? "PASS" : "FAIL")}] {label}");
+            failed |= !ok;
+        }
+
+        async Task<JsonObject> Get(string token, string address) =>
+            await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, address, null, ct)
+            ?? throw new CliException("Missing diagnostic response.");
+
+        var properties = (await Get(powerApps, url + query))["properties"]!.AsObject();
+        var swagger = await DownloadDefinitionAsync(context, properties, ct);
+        context.Out.WriteLine($"{properties["displayName"]} -> {swagger["host"]}{swagger["basePath"]}");
+        Check(swagger["paths"]?["/search"]?["get"]?["operationId"]?.GetValue<string>()
+            == SearchKnowledgeContract.SearchOperation, "SearchDocuments GET /search in authored connector");
+        Check(SecurityDefinitionCount(swagger) == 1 && !HasParameterSets(properties), "Single authentication definition");
+        var oauth = properties["connectionParameters"]?["token"]?["oAuthSettings"];
+        Check(oauth is not null && SearchKnowledgeCommands.OnBehalfOfLoginEnabled(oauth), "On-behalf-of login enabled");
+
+        if (properties["almMode"]?.GetValue<string>() == "Solution")
+            context.Out.WriteLine("[CHECK] Verify Dataverse ReadAccess on this solution connector.");
+        else
+        {
+            var permissions = await Get(powerApps, url + "/permissions" + query);
+            var direct = permissions["value"]!.AsArray().Any(p =>
+                string.Equals(p?["properties"]?["principal"]?["id"]?.GetValue<string>(), user, StringComparison.OrdinalIgnoreCase)
+                && p?["properties"]?["roleName"]?.GetValue<string>() is "CanView" or "CanEdit" or "Owner");
+            context.Out.WriteLine(direct ? "[PASS] Direct connector access" :
+                "[CHECK] No direct grant observed. Verify group or inherited access before sharing.");
+        }
+
+        var connections = await Get(powerApps, $"{ApiRoot}/scopes/admin/environments/{environment}/connections?api-version=2016-11-01");
+        var found = false;
+        foreach (var connection in UserConnections(connections, name, user))
+        {
+            found = true;
+            context.Out.WriteLine($"[INFO] User connection created {connection["createdTime"]}; statuses: " +
+                string.Join(", ", connection["statuses"]?.AsArray().Select(s => s?["status"]?.ToString()) ?? []));
+        }
+        if (!found) context.Out.WriteLine("[INFO] No matching user connection observed on this page.");
+        if (connections["nextLink"] != null || connections["@odata.nextLink"] != null)
+            context.Out.WriteLine("[CHECK] Connection list truncated; results are incomplete.");
+
+        if (!Guid.TryParse(oauth?["clientId"]?.GetValue<string>(), out var client))
+            throw new CliException("Missing or invalid connector OAuth client ID.");
+        graph ??= await SearchKnowledgeCommands.TokenAsync(context, "https://graph.microsoft.com", ct);
+        var app = await Get(graph, $"https://graph.microsoft.com/v1.0/applications(appId='{client}')");
+        Check(EntraCommands.IsOnBehalfOfReady(app, client.ToString()), "Entra OBO client and preauthorization");
+        var redirect = oauth?["redirectUrl"]?.GetValue<string>();
+        Check(!string.IsNullOrEmpty(redirect) && app["web"]?["redirectUris"]?.AsArray()
+            .Any(uri => uri?.GetValue<string>() == redirect) == true, "Connector callback registered on client");
+        var scope = oauth?["scopes"]?.AsArray().Select(s => s?.GetValue<string>())
+            .FirstOrDefault(s => s?.EndsWith("/access_as_user", StringComparison.Ordinal) == true);
+        if (Uri.TryCreate(scope, UriKind.Absolute, out var resource) && resource.Scheme == "api"
+            && resource.AbsolutePath == "/access_as_user" && Guid.TryParse(resource.Host, out var api))
+        {
+            var clientSp = await EntraCommands.ServicePrincipalIdAsync(context, graph, client.ToString(), ct);
+            var apiSp = await EntraCommands.ServicePrincipalIdAsync(context, graph, api.ToString(), ct);
+            Check(clientSp != null && apiSp != null && EntraCommands.HasAdminGrant(
+                await Get(graph, $"https://graph.microsoft.com/v1.0/servicePrincipals/{clientSp}/oauth2PermissionGrants"), apiSp),
+                "AllPrincipals access_as_user grant for the Search API");
+        }
+        else context.Out.WriteLine("[CHECK] Verify delegated admin consent manually; expected api://<guid>/access_as_user.");
+        context.Out.WriteLine("[CHECK] In the calling agent verify Invoker, stored isSSOSupported=true, consent bypass and pva-studio binding.");
+        return failed ? 1 : 0;
+    }
+
+    internal static IEnumerable<JsonNode> UserConnections(JsonObject response, string name, string user) =>
+        response["value"]!.AsArray().Select(item => item!["properties"]!).Where(p =>
+            string.Equals(p["apiId"]?.GetValue<string>().Split('/').Last(), name, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(p["createdBy"]?["id"]?.GetValue<string>(), user, StringComparison.OrdinalIgnoreCase));
+
+    private static string ValidateConnectorSelector(CommandArguments args)
     {
         if (args.Has("connector-name") == args.Has("display-name"))
             throw new CliException("Supply either --connector-name or --display-name.");
@@ -352,7 +443,14 @@ internal static class ConnectorOboCommands
                 ? name
                 : throw new CliException("--connector-name must be the connector's Power Platform resource name (shared_...).");
         }
-        var displayName = args.Require("display-name");
+        return args.Require("display-name");
+    }
+
+    private static async Task<string> ConnectorNameAsync(
+        CliContext context, CommandArguments args, string powerAppsToken, string filter, CancellationToken ct)
+    {
+        var displayName = ValidateConnectorSelector(args);
+        if (args.Has("connector-name")) return displayName;
         var matches = (await SearchKnowledgeCommands.RestAsync(context, powerAppsToken, HttpMethod.Get,
                 $"{ApiRoot}/apis?api-version=2016-11-01&$filter={filter}", null, ct))!["value"]!.AsArray()
             .Where(api => api?["properties"]?["isCustomApi"]?.GetValue<bool>() == true &&

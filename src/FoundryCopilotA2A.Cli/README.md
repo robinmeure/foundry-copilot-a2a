@@ -112,6 +112,73 @@ in the explicitly selected tenant. No client secret or new consent grant is crea
 
 #### Search as a Power Platform knowledge connector (preview)
 
+##### Standalone Windows x64 diagnostic
+
+The build machine needs a .NET 10 compatible SDK. From the repository root:
+
+```powershell
+dotnet publish src\FoundryCopilotA2A.Cli -c Release -p:SearchDiagnostics=true -o src\FoundryCopilotA2A.Cli\bin\portable
+```
+
+Distribute only `SearchOboDiagnostics.exe` through an approved channel. The executable
+bundles .NET, exposes only the read-only Search diagnostic and uses browser sign-in
+instead of Azure CLI. The recipient needs a Windows x64 laptop with a browser, network
+access, permission to run the executable and writable temporary storage for .NET's
+native libraries. No SDK, shared runtime, PowerShell modules or local admin install is
+required. The build is unsigned unless your organization signs it.
+
+**One-time setup in the target tenant:** use a dedicated single-tenant public client
+app registration, not the Search connector's confidential client. Under Authentication,
+add the **Mobile and desktop applications** platform with redirect URI `http://localhost`.
+Configure delegated **PowerApps Service > User** (Access the PowerApps Service API) and
+**Microsoft Graph > Directory.Read.All** and obtain tenant admin consent. No client secret
+is needed. The operator needs permission to inspect the connector and list environment
+connections as an administrator, and a [role that can read delegated grants](https://learn.microsoft.com/graph/api/serviceprincipal-list-oauth2permissiongrants?view=graph-rest-1.0#permissions).
+App consent alone does not grant those roles.
+
+From the folder containing the executable, run:
+
+```powershell
+.\SearchOboDiagnostics.exe --tenant-id "<tenant-guid>" `
+  --admin-client-id "<diagnostic-app-client-guid>" `
+  --environment-id "<environment-guid>" `
+  --user-id "<affected-user-Entra-object-guid>" `
+  --display-name "Kamervragen Knowledge OBO v3"
+```
+
+Sign in as the same administrator if the browser opens twice. The affected user is
+identified by `--user-id`, not by the administrator's sign-in. Follow the before/after
+test below. The normal CLI also accepts `--tenant-id` and `--admin-client-id` together
+for browser authentication.
+
+##### Running from source with Azure CLI
+
+To troubleshoot a test-pane connection prompt in another environment, sign in with
+`az login --tenant <tenant-id>` as an administrator with Power Platform environment
+connection-list access, connector read access and Graph application/grant read access.
+Use the **connector** display name from the agent's Search topic, not the agent name.
+Run from the repo root, once per connector:
+
+```powershell
+dotnet run --project src\FoundryCopilotA2A.Cli -- diagnose-search-obo `
+  --environment-id <environment-guid> --user-id <affected-user-Entra-object-guid> `
+  --display-name "Kamervragen Knowledge OBO v3"
+```
+
+Substitute `"ASR Docs Knowledge"` or the target environment's actual connector name.
+For duplicate names use `--connector-name shared_...` instead of `--display-name`.
+The command only reads metadata; it does not invoke Search or change connections.
+`[FAIL]` or an API error returns nonzero. `[CHECK]` requires manual verification even
+on exit 0. In particular, a missing direct grant does not rule out group access.
+
+Run before and after a non-maker asks a Search question in the test pane without
+clicking **Create**. A new user-owned connection during the turn plus a successful
+answer without a prompt is evidence of silent creation. An existing connection
+does not establish this. Never delete it to retest. Check the agent's `Invoker`
+setting, [stored SSO flag](../../docs/silent-obo-connections.md#check-the-stored-connector-copy),
+`get-connector-consent-bypass` and **More > Manage connections** (`pva-studio`)
+separately. Use a fresh test user if a connection already exists.
+
 Use the CLI to expose an existing Azure AI Search index as an **enhanced/tabular**
 connector, rather than an action-only connector. It implements the five CDP discovery
 and query routes and exports `tabular` / `federatedKnowledgeSource` capabilities.
