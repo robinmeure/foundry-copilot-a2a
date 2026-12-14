@@ -166,15 +166,18 @@ Conversation history is stored in browser local storage, scoped by account and K
 API URL. History saved by the former combined chatbot (on port 5174) is not migrated,
 because browser storage is per origin.
 
-## ASR Docs access check
+## ACL Docs access check
 
 Optional, Entra development only at `http://localhost:5175`. After the
-[CLI setup](../FoundryCopilotA2A.Cli/README.md#asr-docs-validation-in-dev), set
-`VITE_ASR_APIM_SERVICE` (service name only) and `VITE_ASR_API_CLIENT_ID` (ASR API GUID)
-in the ignored `.env.development.local`. Use the approved CopilotFE SPA. Restart Vite
+[CLI setup](../FoundryCopilotA2A.Cli/README.md#acl-docs-validation-in-dev), set
+`VITE_ACL_APIM_SERVICE` (service name only) and `VITE_ACL_API_CLIENT_ID` (ACL API GUID)
+in the ignored `.env.development.local`. For an existing deployment, set
+`VITE_ACL_DOCS_PREFIX` to the same three lowercase letters as the CLI's `ACL_DOCS_PREFIX`
+(default `acl`). This selects the deployed route, table and baseline header.
+Use the approved CopilotFE SPA. Restart Vite
 if it has not reloaded the settings.
 
-Sign in as the tester, open **Settings > General > ASR Docs access check** and select
+Sign in as the tester, open **Settings > General > ACL Docs access check** and select
 **Run validation**. Keep the panel open. At page size 5 expect 17 requests for admin
 (81 chunks) or 16 for rmeure (77 chunks) for the original corpus. Download JSON before
 changing page size. Repeat with 1, 10, 25 and 100; the digest must be identical for

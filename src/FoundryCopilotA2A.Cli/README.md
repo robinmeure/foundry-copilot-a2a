@@ -196,9 +196,9 @@ configuration and Dutch query text; the preview knowledge planner decides which 
 query options to issue. Native tabular grounding is not a guarantee of hybrid/vector
 retrieval. The index must already contain a semantic configuration named `semantic`.
 
-##### ASR Docs native ACL path
+##### ACL Docs native ACL path
 
-The `asrdocs` workflow is isolated from Kamervragen and uses native `userIds`/`groupIds`
+The `acldocs` workflow is isolated from Kamervragen and uses native `userIds`/`groupIds`
 permission filters. Microsoft Search documents object-ID ACLs and `none`, but no wildcard
 `"all"` grant, so shared PDFs use an approved dynamic Entra security group for enabled tenant
 users. Every chunk from a shared PDF receives the group ID; the two private PDFs receive only
@@ -208,8 +208,8 @@ source files.
 1. Preview then create the tenant audience:
 
    ```powershell
-   dotnet run --project .\src\FoundryCopilotA2A.Cli -- ensure-asrdocs-audience-group
-   dotnet run --project .\src\FoundryCopilotA2A.Cli -- ensure-asrdocs-audience-group --apply
+   dotnet run --project .\src\FoundryCopilotA2A.Cli -- ensure-acldocs-audience-group
+   dotnet run --project .\src\FoundryCopilotA2A.Cli -- ensure-acldocs-audience-group --apply
    ```
 
    Save the returned group object ID as local deployment input and wait for dynamic
@@ -218,7 +218,7 @@ source files.
    Sweden Central Document Intelligence resource endpoints plus the two user UPNs:
 
    ```powershell
-   dotnet run --project .\src\FoundryCopilotA2A.Cli -- provision-asrdocs `
+   dotnet run --project .\src\FoundryCopilotA2A.Cli -- provision-acldocs `
      --search-endpoint <https-search-root> `
      --document-intelligence-endpoint <https-document-intelligence-root> `
      --rmeure-upn <rmeure-upn> --admin-upn <admin-upn> `
@@ -231,70 +231,87 @@ source files.
    `mergeOrUpload`, checks every indexing response, and verifies the admin user's shared and
    private access before reporting success.
 3. Create isolated identity registrations with `register-knowledge-api`, then
-   `register-oauth-client --api-client-id <knowledge-api-id> --display-name "ASR Docs Connector"
+   `register-oauth-client --api-client-id <knowledge-api-id> --display-name "ACL Docs Connector"
    --admin-consent`. Prepare the connector with `enable-connector-obo --client-id
    <connector-client-id>`.
-4. Preview/apply `configure-asrdocs-obo --api-client-id <knowledge-api-id>
+4. Preview/apply `configure-acldocs-obo --api-client-id <knowledge-api-id>
    --managed-identity-principal-id <apim-system-identity-object-id>`. It adds only the
    delegated Search `user_impersonation` permission, verifies tenant-wide consent and binds
    the APIM managed identity with a federated credential; it creates no secret.
-5. Preview/apply `configure-asrdocs-knowledge` with the existing APIM, Search, tenant and
+5. Preview/apply `configure-acldocs-knowledge` with the existing APIM, Search, tenant and
    app IDs plus a new connector export directory. It verifies the OBO app grants and
-   federation, configures only `/asrdocs-knowledge`, and applies the Search OBO policy to both
+   federation, configures only `/acldocs-knowledge`, and applies the Search OBO policy to both
    `SearchDocuments` and `GetItems`. The gateway validates the v2 token's audience against
    the knowledge API application ID (GUID); the connector still requests
    `api://<knowledge-api-id>/access_as_user`. The APIM managed identity authenticates the Search
    caller while the delegated Search token is kept in the query-source header. Caller-supplied
    query-source and elevated-read headers are deleted/overwritten; OBO failures are denied.
 6. Publish the distinct connector with `publish-search-connector --directory <export-dir>
-   --environment-id <environment-id> --display-name "ASR Docs Knowledge"
+   --environment-id <environment-id> --display-name "ACL Docs Knowledge"
    --on-behalf-of-login`, then share it with the dynamic audience group using
-   `share-connector --environment-id <environment-id> --display-name "ASR Docs Knowledge"
+   `share-connector --environment-id <environment-id> --display-name "ACL Docs Knowledge"
    --principal-id <group-object-id> --principal-type Group`. Attach it to the new Copilot
    Studio agent with invoker credentials and consent-card bypass; keep Kamervragen routing
    unchanged. Do not remove users' existing connection bindings to test this path.
 
-###### ASR Docs validation in dev
+###### Existing deployment names
 
-Optional, after `configure-asrdocs-knowledge`. Use the existing CopilotFE SPA, not an Azure
+New deployments use `acldocs` and `acldocs-knowledge`. For an existing deployment
+following the same naming scheme, set `ACL_DOCS_PREFIX` to its three lowercase prefix
+letters in the CLI process environment or an ignored `Properties/launchSettings.json`
+profile. For example, `dev` selects `devdocs`, `devdocs-knowledge`, the corresponding
+ownership markers, groups, federated credential and `X-DEV-Baseline` header. Command
+names remain `*-acldocs*`. Check the preview before `--apply`. Use `--no-launch-profile`
+with `dotnet run` to skip a local profile.
+
+Set `VITE_ACL_DOCS_PREFIX` to the same prefix in Knowledge Chat's ignored dev settings.
+In AppHost user secrets, set `AclDocsAgentId` to the deployed **full** agent ID, keep
+`CopilotStudioChainTargetAgent` aligned, and supply `AclDocsEnvironmentId` and
+`AclDocsSchemaName`. For the separate local RAG index, the new default is `localrag`;
+retain an existing name via AppHost `Parameters:search-index`, standalone Knowledge API
+`Search:Index` and the CLI's `create-knowledge-index --index` option.
+
+###### ACL Docs validation in dev
+
+Optional, after `configure-acldocs-knowledge`. Use the existing CopilotFE SPA, not an Azure
 CLI token. Run each command without `--apply` first to preview. The first command uses
 billable Document Intelligence extraction against the original PDFs, never Search.
 
 ```text
-baseline-asrdocs --directory search_docs --document-intelligence-endpoint <approved-endpoint> --apply
+baseline-acldocs --directory search_docs --document-intelligence-endpoint <approved-endpoint> --apply
 
-configure-asrdocs-validation --subscription-id <subscription> --tenant-id <tenant>
-  --resource-group <apim-rg> --service-name <apim> --api-client-id <asr-api-id>
-  --connector-client-id <asr-connector-id> --spa-client-id <copilotfe-id>
+configure-acldocs-validation --subscription-id <subscription> --tenant-id <tenant>
+  --resource-group <apim-rg> --service-name <apim> --api-client-id <acl-api-id>
+  --connector-client-id <acl-connector-id> --spa-client-id <copilotfe-id>
   --admin-upn <admin-upn> --rmeure-upn <rmeure-upn>
   --admin-baseline <admin-count:sha256> --rmeure-baseline <rmeure-count:sha256> --apply
 ```
 
 Use each labeled `count:sha256` from the first command. Regenerate after approved source or
-chunking changes. The second command creates or verifies **ASR Docs ACL Testers** with
+chunking changes. The second command creates or verifies **ACL Docs Testers** with
 exactly the two enabled local members, adds localhost:5175 SPA redirects, preauthorizes
-`access_as_user` on the ASR API and requests security group claims for that resource.
+`access_as_user` on the ACL API and requests security group claims for that resource.
 APIM requires the group and matching user ID for the SPA. Missing claims (including group
 overage) fail closed. Membership changes may require token renewal. The connector retains
 its own access. No Search roles, connector exports or operation policies are changed.
-See [Knowledge Chat](../FoundryCopilotA2A.KnowledgeChat/README.md#asr-docs-access-check).
+See [Knowledge Chat](../FoundryCopilotA2A.KnowledgeChat/README.md#acl-docs-access-check).
 
-To disable, repeat `configure-asrdocs-validation` with the first six target arguments
-(through `--connector-client-id`) and `--disable --apply`, then remove the two local ASR
+To disable, repeat `configure-acldocs-validation` with the first six target arguments
+(through `--connector-client-id`) and `--disable --apply`, then remove the two local ACL
 settings. This restores connector-only APIM access even for existing tokens; it leaves
 the group, preauthorization, group claims and shared SPA redirects intact. Review those
-separately before removing shared configuration. Reapplying `configure-asrdocs-knowledge`
+separately before removing shared configuration. Reapplying `configure-acldocs-knowledge`
 also resets the API to connector-only.
 
 To expose that agent through the existing web orchestrator, configure both
-`AsrDocsEnvironmentId` and `AsrDocsSchemaName` in AppHost user secrets using the agent's
-**Settings > Advanced > Metadata** values. This adds the optional `asrdocs` standard-harness
+`AclDocsEnvironmentId` and `AclDocsSchemaName` in AppHost user secrets using the agent's
+**Settings > Advanced > Metadata** values. This adds the optional `acldocs` standard-harness
 catalog entry in live mode; neither value is needed in mock mode. Start the AppHost, publish
-the target-specific API with `configure-citadel --agent-ids asrdocs` (use `--replace` only
+the target-specific API with `configure-citadel --agent-ids acldocs` (use `--replace` only
 for an existing owned root API, preserving its backend and allowed origins), and attach its
-`/a2a-agents/asrdocs/a2a` runtime to the Copilot Studio orchestrator as an end-user A2A tool.
+`/a2a-agents/acldocs/a2a` runtime to the Copilot Studio orchestrator as an end-user A2A tool.
 Follow the [OBO wizard order](../../docs/silent-obo-connections.md#order-of-operations):
-convert the generated connector before selecting **Next**. Append `asrdocs` to the existing
+convert the generated connector before selecting **Next**. Append `acldocs` to the existing
 `CopilotStudioChainTargetAgent` setting and preserve other targets. Share connector view
 access with the intended users; a solution connector requires a Dataverse group team for
 group sharing, or use `--principal-type User` for each named user. Verify consent bypass on

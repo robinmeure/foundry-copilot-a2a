@@ -2,6 +2,8 @@
 **/obj/
 .vs/
 .env
+/.azure/acldocs-connector.local/
+/src/FoundryCopilotA2A.Cli/Properties/launchSettings.json
 appsettings.Local.json
 *.user
 **/.knowledge-data/

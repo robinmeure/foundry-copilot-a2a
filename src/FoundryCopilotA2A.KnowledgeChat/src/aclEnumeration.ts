@@ -1,10 +1,11 @@
 export const pageSizes = [1, 5, 10, 25, 100]
-const path = '/asrdocs-knowledge/datasets/default/tables/asrdocs/items'
 
-export async function enumerate(origin: string, token: string, pageSize: number, signal: AbortSignal,
+export async function enumerate({ origin, prefix }: { origin: string; prefix: string }, token: string, pageSize: number, signal: AbortSignal,
   progress: (pages: number, chunks: number) => void, request = fetch) {
-  if (!pageSizes.includes(pageSize) || !token || !/^https:\/\/[a-z0-9-]+\.azure-api\.net$/.test(origin))
+  if (!pageSizes.includes(pageSize) || !token || !/^[a-z]{3}$/.test(prefix) || !/^https:\/\/[a-z0-9-]+\.azure-api\.net$/.test(origin))
     throw new Error('Invalid validation settings or missing sign-in.')
+  const index = `${prefix}docs`
+  const path = `/${index}-knowledge/datasets/default/tables/${index}/items`
   const rows: string[] = []
   const files = new Set<string>()
   let previous = ''
@@ -27,9 +28,9 @@ export async function enumerate(origin: string, token: string, pageSize: number,
       headers: { Authorization: `Bearer ${token}` }, redirect: 'error', credentials: 'omit', cache: 'no-store', signal,
     })
     if (response.status !== 200) throw new Error(`APIM returned HTTP ${response.status}. Check tester access and sign in again.`)
-    const header = response.headers.get('X-ASR-Baseline')
+    const header = response.headers.get(`X-${prefix.toUpperCase()}-Baseline`)
     if (!header || !/^(admin|rmeure):[1-9]\d{0,3}:[a-f0-9]{64}$/.test(header) || (baseline && header !== baseline))
-      throw new Error('Missing or changed ASR baseline.')
+      throw new Error('Missing or changed ACL baseline.')
     baseline = header
     const [tester, count, expectedDigest] = header.split(':')
     const expected = Number(count)
@@ -58,7 +59,7 @@ export async function enumerate(origin: string, token: string, pageSize: number,
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rows.join('\n')))
     const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
     return {
-      index: 'asrdocs', tester, checkedAt: new Date().toISOString(), pageSize, pages,
+      index, tester, checkedAt: new Date().toISOString(), pageSize, pages,
       chunks: rows.length, expected, sources: files.size, digest, expectedDigest,
       passed: rows.length === expected && files.size === 3 && digest === expectedDigest,
     }

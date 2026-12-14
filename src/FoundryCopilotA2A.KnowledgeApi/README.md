@@ -159,7 +159,7 @@ Standalone configuration:
 | `OpenAI:ChatDeployment` | `gpt-6.1-sol`; called using `/openai/v1/responses`, `store: false` |
 | `OpenAI:EmbeddingDeployment` | `text-embedding-3-large` |
 | `OpenAI:EmbeddingDimensions` | `3072`; must match the Search index |
-| `Search:Endpoint`, `Search:Index` | Dedicated Search service and `asrlocalrag` index |
+| `Search:Endpoint`, `Search:Index` | Dedicated Search service and `localrag` index |
 | `DocumentIntelligence:Endpoint`, `DocumentIntelligence:ModelId` | Resource root and `prebuilt-read` |
 | `Authentication:TenantId`, `Authentication:ClientId` | Single-tenant API registration; may be shared with the adapter/API Hub |
 | `Authentication:ClientSecret` | OBO credential; environment/secret store only, never source |
@@ -547,7 +547,7 @@ The schema is in [search-index.json](search-index.json). Preview creation throug
 
 ```powershell
 dotnet run --project .\src\FoundryCopilotA2A.Cli -- create-knowledge-index `
-  --endpoint <https-search-resource-root> --index asrlocalrag
+  --endpoint <https-search-resource-root> --index localrag
 ```
 
 Add `--apply` only after reviewing the schema. This uses the Azure CLI's signed-in identity,

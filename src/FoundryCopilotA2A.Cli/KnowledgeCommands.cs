@@ -44,7 +44,7 @@ internal static class KnowledgeCommands
         if (endpoint.Scheme != "https" || !endpoint.Host.EndsWith(".search.windows.net", StringComparison.OrdinalIgnoreCase) ||
             endpoint.UserInfo.Length > 0 || endpoint.Query.Length > 0 || endpoint.AbsolutePath != "/" || endpoint.Fragment.Length > 0)
             throw new CliException("--endpoint must be an Azure AI Search HTTPS resource root.");
-        var name = args.Optional("index", "asrlocalrag")!;
+        var name = args.Optional("index", "localrag")!;
         if (name.Length is < 2 or > 128 || !char.IsAsciiLetterLower(name[0]) ||
             name.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-'))
             throw new CliException("--index must be a lower-case Search index name.");

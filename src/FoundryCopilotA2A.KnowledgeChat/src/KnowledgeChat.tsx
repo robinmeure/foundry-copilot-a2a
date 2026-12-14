@@ -6,7 +6,7 @@ import { browserPersistence } from '@foundry-copilot-a2a/chat-shared/conversatio
 import { useChatSnapshot } from '@foundry-copilot-a2a/chat-shared/hooks.ts'
 import { SettingsSection } from '@foundry-copilot-a2a/chat-shared/SettingsDialog.tsx'
 import ActionCards from './ActionCards.tsx'
-import AsrValidation from './AsrValidation.tsx'
+import AclValidation from './AclValidation.tsx'
 import { historyKey, type KnowledgeChatConfig } from './config.ts'
 import GeneratedFiles from './GeneratedFiles.tsx'
 import { downloadGeneratedFile } from './knowledgeClient.ts'
@@ -86,7 +86,7 @@ export default function KnowledgeChat({ config, auth }: { config: KnowledgeChatC
           {config.authMode === 'anonymous' && <p>Local development session. The Knowledge API must run in Mock mode for Azure-free use.</p>}
         </SettingsSection>
         {config.authMode === 'entra' && config.validation && auth.signedIn &&
-          <AsrValidation key={`${accountId}:${config.validation.origin}:${config.validation.scope}`} {...config.validation} />}
+          <AclValidation key={`${accountId}:${config.validation.origin}:${config.validation.scope}:${config.validation.prefix}`} {...config.validation} />}
         <SettingsSection id="file-settings-title" title="Files">
           <p>PDF, DOCX, TXT, Markdown, CSV. Up to 20 MiB / 300 pages. Indexed documents stay with this conversation.</p>
         </SettingsSection>

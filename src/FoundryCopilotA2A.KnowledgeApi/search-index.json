@@ -1,5 +1,5 @@
 {
-  "name": "asrlocalrag",
+  "name": "localrag",
   "fields": [
     { "name": "id", "type": "Edm.String", "key": true },
     { "name": "scope", "type": "Edm.String", "filterable": true },

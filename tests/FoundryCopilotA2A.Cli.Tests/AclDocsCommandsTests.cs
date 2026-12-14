@@ -2,22 +2,22 @@ using FoundryCopilotA2A.Cli;
 
 namespace FoundryCopilotA2A.Cli.Tests;
 
-public sealed class AsrDocsCommandsTests
+public sealed class AclDocsCommandsTests
 {
     [Fact]
     public void BaselineIsOrderIndependentAndChecksEachUsersMetadata()
     {
         var names = new[] { "HCHW+Spelregelboekje+V11-9.25.pdf", "Spelreglement-veld-vanaf-1-augustus-2024-1.pdf",
             "AGNZTC29.pdf", "SKO2026-08 Prijslijst Elroq per 1 oktober 2024 V7.pdf" };
-        var rows = names.SelectMany(name => AsrDocsCommands.CreatePageDocuments(name, 1, "text", [], [])).ToArray();
-        var admin = AsrDocsCommands.Baseline(rows, true);
-        var other = AsrDocsCommands.Baseline(rows, false);
+        var rows = names.SelectMany(name => AclDocsCommands.CreatePageDocuments(name, 1, "text", [], [])).ToArray();
+        var admin = AclDocsCommands.Baseline(rows, true);
+        var other = AclDocsCommands.Baseline(rows, false);
         Assert.NotEqual(admin, other);
         rows[2]["pageNumber"] = 2;
-        Assert.Equal(admin, AsrDocsCommands.Baseline(rows.Reverse(), true));
-        Assert.NotEqual(other, AsrDocsCommands.Baseline(rows, false));
-        Assert.Throws<CliException>(() => AsrDocsCommands.Baseline(rows.Skip(1), true));
-        Assert.Throws<CliException>(() => AsrDocsCommands.Baseline(rows.Append(rows[0]), false));
+        Assert.Equal(admin, AclDocsCommands.Baseline(rows.Reverse(), true));
+        Assert.NotEqual(other, AclDocsCommands.Baseline(rows, false));
+        Assert.Throws<CliException>(() => AclDocsCommands.Baseline(rows.Skip(1), true));
+        Assert.Throws<CliException>(() => AclDocsCommands.Baseline(rows.Append(rows[0]), false));
     }
 
     [Fact]
@@ -43,7 +43,7 @@ public sealed class AsrDocsCommandsTests
     [Fact]
     public void IndexSchemaEnablesBothNativePermissionFilterTypes()
     {
-        var index = AsrDocsCommands.IndexSchema();
+        var index = AclDocsCommands.IndexSchema();
         Assert.Equal("enabled", index["permissionFilterOption"]!.GetValue<string>());
         var fields = index["fields"]!.AsArray();
         Assert.Equal("userIds", fields.Single(field => field?["name"]?.GetValue<string>() == "allowedUserIds")!["permissionFilter"]!.GetValue<string>());
@@ -60,7 +60,7 @@ public sealed class AsrDocsCommandsTests
     [InlineData("Spelreglement-veld-vanaf-1-augustus-2024-1.pdf")]
     public void SharedSourcesUseOnlyTheApprovedTenantAudienceGroup(string fileName)
     {
-        var access = AsrDocsCommands.ResolvePermissions(fileName, "rmeure-id", "admin-id", "tenant-group-id");
+        var access = AclDocsCommands.ResolvePermissions(fileName, "rmeure-id", "admin-id", "tenant-group-id");
         Assert.Empty(access.UserIds);
         Assert.Equal(["tenant-group-id"], access.GroupIds);
     }
@@ -68,12 +68,12 @@ public sealed class AsrDocsCommandsTests
     [Fact]
     public void PrivateSourcesUseOnlyTheirNamedUser()
     {
-        var rmeure = AsrDocsCommands.ResolvePermissions(
+        var rmeure = AclDocsCommands.ResolvePermissions(
             "AGNZTC29.pdf", "rmeure-id", "admin-id", "tenant-group-id");
         Assert.Equal(["rmeure-id"], rmeure.UserIds);
         Assert.Empty(rmeure.GroupIds);
 
-        var admin = AsrDocsCommands.ResolvePermissions(
+        var admin = AclDocsCommands.ResolvePermissions(
             "SKO2026-08 Prijslijst Elroq per 1 oktober 2024 V7.pdf",
             "rmeure-id", "admin-id", "tenant-group-id");
         Assert.Equal(["admin-id"], admin.UserIds);
@@ -84,9 +84,9 @@ public sealed class AsrDocsCommandsTests
     public void EveryPageChunkInheritsItsSourcePermissionsAndHasDeterministicIdentity()
     {
         var content = new string('a', 9000);
-        var firstRun = AsrDocsCommands.CreatePageDocuments(
+        var firstRun = AclDocsCommands.CreatePageDocuments(
             "AGNZTC29.pdf", 7, content, ["rmeure-id"], []).ToArray();
-        var secondRun = AsrDocsCommands.CreatePageDocuments(
+        var secondRun = AclDocsCommands.CreatePageDocuments(
             "AGNZTC29.pdf", 7, content, ["rmeure-id"], []).ToArray();
 
         Assert.Equal(2, firstRun.Length);
@@ -104,6 +104,6 @@ public sealed class AsrDocsCommandsTests
     public void UnknownSourceCannotReceiveAnAcl()
     {
         Assert.Throws<CliException>(() =>
-            AsrDocsCommands.ResolvePermissions("other.pdf", "rmeure-id", "admin-id", "tenant-group-id"));
+            AclDocsCommands.ResolvePermissions("other.pdf", "rmeure-id", "admin-id", "tenant-group-id"));
     }
 }

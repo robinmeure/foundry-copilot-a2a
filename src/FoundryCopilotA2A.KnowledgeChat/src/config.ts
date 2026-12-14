@@ -3,7 +3,7 @@ import { isLoopback, readAuthMode, readFlag, type ChatAuthMode, type Env } from 
 
 export type KnowledgeChatConfig = {
   knowledgeBaseUrl: string
-  validation?: { origin: string; scope: string }
+  validation?: { origin: string; scope: string; prefix: string }
   /** Browser speech-to-text in the composer. Off unless explicitly enabled. */
   speechInput: boolean
 } & ChatAuthMode<{ knowledgeApiClientId: string }>
@@ -11,15 +11,18 @@ export type KnowledgeChatConfig = {
 export function readKnowledgeChatConfig(env: Env, isDevelopment: boolean, pageOrigin: string): KnowledgeChatConfig {
   const knowledgeBaseUrl = readEndpoint(env.VITE_KNOWLEDGE_BASE_URL, 'VITE_KNOWLEDGE_BASE_URL')
   if (!knowledgeBaseUrl) throw new Error('Set VITE_KNOWLEDGE_BASE_URL to the Knowledge API URL.')
-  const service = env.VITE_ASR_APIM_SERVICE
-  const api = env.VITE_ASR_API_CLIENT_ID
+  const service = env.VITE_ACL_APIM_SERVICE
+  const api = env.VITE_ACL_API_CLIENT_ID
+  const prefix = env.VITE_ACL_DOCS_PREFIX ?? 'acl'
   const enabled = isDevelopment && pageOrigin === 'http://localhost:5175' &&
     env.VITE_KNOWLEDGE_CHAT_AUTH_MODE !== 'anonymous' && (service || api)
+  if (enabled && !/^[a-z]{3}$/.test(prefix))
+    throw new Error('VITE_ACL_DOCS_PREFIX must be three lowercase letters.')
   if (enabled && (!service || !/^[a-z0-9-]+$/.test(service) || !api ||
     !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(api) || api === env.VITE_KNOWLEDGE_API_CLIENT_ID))
-    throw new Error('Set VITE_ASR_APIM_SERVICE and a separate VITE_ASR_API_CLIENT_ID for ASR validation.')
+    throw new Error('Set VITE_ACL_APIM_SERVICE and a separate VITE_ACL_API_CLIENT_ID for ACL validation.')
   return {
-    ...(enabled ? { validation: { origin: `https://${service}.azure-api.net`, scope: `api://${api}/access_as_user` } } : {}),
+    ...(enabled ? { validation: { origin: `https://${service}.azure-api.net`, scope: `api://${api}/access_as_user`, prefix } } : {}),
     knowledgeBaseUrl,
     speechInput: readFlag(env.VITE_SPEECH_INPUT_ENABLED, 'VITE_SPEECH_INPUT_ENABLED'),
     ...readAuthMode(env, {

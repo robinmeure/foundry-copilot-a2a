@@ -122,14 +122,14 @@ public sealed class SearchKnowledgeTests
     }
 
     [Fact]
-    public void AsrDocsApiAcceptsTheKnowledgeApiV2AudienceAndRequiresTheDedicatedDelegatedCaller()
+    public void AclDocsApiAcceptsTheKnowledgeApiV2AudienceAndRequiresTheDedicatedDelegatedCaller()
     {
         const string knowledgeApiApplicationId = "17adf157-82bc-4f63-9e66-2382dfb76e22";
         var api = XElement.Parse(SearchKnowledgeContract.AclApiPolicy(
             "tenant-id", knowledgeApiApplicationId, "connector-client-id"));
         var validation = api.Descendants("validate-azure-ad-token").Single();
         Assert.Equal("tenant-id", validation.Attribute("tenant-id")!.Value);
-        Assert.Equal("asrDocsCaller", validation.Attribute("output-token-variable-name")!.Value);
+        Assert.Equal("aclDocsCaller", validation.Attribute("output-token-variable-name")!.Value);
         Assert.Equal(["connector-client-id"],
             validation.Descendants("application-id").Select(id => id.Value));
         Assert.Equal(knowledgeApiApplicationId, validation.Descendants("audience").Single().Value);
@@ -138,14 +138,14 @@ public sealed class SearchKnowledgeTests
         foreach (var operation in new[] { "GetItems", SearchKnowledgeContract.SearchOperation })
         {
             var policy = XElement.Parse(SearchKnowledgeContract.OperationPolicy(
-                operation, "https://search.example.search.windows.net", "asrdocs",
+                operation, "https://search.example.search.windows.net", "acldocs",
                 Columns, Profile, enforceAcl: true, tenantId: "tenant-id", oboClientId: "knowledge-api-id"));
             var xml = policy.ToString();
             Assert.Contains("2026-10-01", xml);
             Assert.Contains("requested_token_use=on_behalf_of", xml);
             Assert.Contains("https://search.azure.com/.default", xml);
             Assert.Contains("x-ms-query-source-authorization", xml);
-            Assert.Contains("asrDocsSearchUserToken", xml);
+            Assert.Contains("aclDocsSearchUserToken", xml);
             Assert.Contains("authentication-managed-identity", xml);
             Assert.Contains("elevated-read", xml);
             Assert.DoesNotContain("__API_CLIENT_ID__", xml);
@@ -156,7 +156,7 @@ public sealed class SearchKnowledgeTests
             SearchKnowledgeContract.SearchOperation, "https://search.example.search.windows.net",
             "kamervragen-openai", Columns, Profile);
         Assert.Contains("2024-07-01", existingPolicy);
-        Assert.DoesNotContain("asrDocsSearchUserToken", existingPolicy);
+        Assert.DoesNotContain("aclDocsSearchUserToken", existingPolicy);
     }
 
     [Fact]

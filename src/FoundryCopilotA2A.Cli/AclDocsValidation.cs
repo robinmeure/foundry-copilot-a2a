@@ -5,10 +5,10 @@ using static FoundryCopilotA2A.Cli.SearchKnowledgeCommands;
 
 namespace FoundryCopilotA2A.Cli;
 
-internal static partial class AsrDocsCommands
+internal static partial class AclDocsCommands
 {
     private const string GraphRoot = "https://graph.microsoft.com/v1.0";
-    private const string TesterGroup = "ASR Docs ACL Testers";
+    private static string TesterGroup => ResourcePrefix == "acl" ? "ACL Docs Testers" : $"{DisplayName} ACL Testers";
 
     public static async Task<int> ConfigureValidationAsync(CliContext context, CommandArguments args, CancellationToken ct)
     {
@@ -21,23 +21,22 @@ internal static partial class AsrDocsCommands
         var api = Id("api-client-id");
         var connector = Id("connector-client-id");
         var subscription = Id("subscription-id");
-        var url = $"https://management.azure.com/subscriptions/{subscription}/resourceGroups/{Name("resource-group")}/providers/Microsoft.ApiManagement/service/{Name("service-name")}/apis/asrdocs-knowledge";
+        var url = $"https://management.azure.com/subscriptions/{subscription}/resourceGroups/{Name("resource-group")}/providers/Microsoft.ApiManagement/service/{Name("service-name")}/apis/{ApiId}";
         const string version = "?api-version=2024-05-01";
         var account = JsonNode.Parse((await context.Processes.CaptureAsync("az", ["account", "show", "-o", "json"], ct)).StandardOutput)!;
         if ((string?)account["tenantId"] != tenant || (string?)account["id"] != subscription)
             throw new CliException("Select the target tenant and subscription in Azure CLI first.");
         var arm = await TokenAsync(context, "https://management.azure.com", ct);
         var properties = (await RestAsync(context, arm, HttpMethod.Get, url + version, null, ct))!["properties"]!;
-        if ((string?)properties["description"] != "Managed by FoundryCopilotA2A.Cli configure-asrdocs-knowledge." ||
-            (string?)properties["path"] != "asrdocs-knowledge")
-            throw new CliException("Expected the existing CLI-managed ASR Docs API.");
+        if ((string?)properties["description"] != ApiOwner || (string?)properties["path"] != ApiId)
+            throw new CliException("Expected the existing CLI-managed ACL Docs API.");
         async Task<XElement> Policy() => XElement.Parse((await RestAsync(context, arm, HttpMethod.Get,
             url + "/policies/policy" + version, null, ct))!["properties"]!["value"]!.GetValue<string>());
         var current = await Policy();
         var callers = SearchKnowledgeContract.AcceptedCallers(current.ToString());
         if (!callers.Audiences.SequenceEqual([api]) || callers.ClientIds.FirstOrDefault() != connector ||
             (string?)current.Descendants("validate-azure-ad-token").Single().Attribute("tenant-id") != tenant)
-            throw new CliException("Tenant, API or connector does not match the deployed ASR Docs policy.");
+            throw new CliException("Tenant, API or connector does not match the deployed ACL Docs policy.");
         SearchKnowledgeContract.ValidationClient? client = null;
         var apply = args.Flag("apply");
         if (!args.Flag("disable"))
@@ -48,7 +47,7 @@ internal static partial class AsrDocsCommands
             {
                 var value = args.Require(key);
                 return Regex.IsMatch(value, @"\A[1-9][0-9]{0,3}:[a-f0-9]{64}\z") ? value
-                    : throw new CliException($"Invalid --{key}. Use baseline-asrdocs output.");
+                    : throw new CliException($"Invalid --{key}. Use baseline-acldocs output.");
             }
             var adminDigest = Digest("admin-baseline");
             var rmeureDigest = Digest("rmeure-baseline");
@@ -87,7 +86,7 @@ internal static partial class AsrDocsCommands
                 client is null ? [connector] : new[] { connector, client.Spa }) ||
             (client != null && !saved.ToString().Contains(client.Group)))
             throw new CliException("Saved validation policy did not match expected callers or group.");
-        context.Out.WriteLine("Verified ASR Docs API policy callers.");
+        context.Out.WriteLine("Verified ACL Docs API policy callers.");
         return 0;
     }
 
@@ -97,12 +96,12 @@ internal static partial class AsrDocsCommands
         var result = (await RestAsync(context, token, HttpMethod.Get, $"{GraphRoot}/groups?$filter={filter}", null, ct))!;
         var groups = result["value"]!.AsArray();
         if (groups.Count > 1 || result["@odata.nextLink"] != null) throw new CliException("Ambiguous tester group.");
-        const string marker = "Managed by FoundryCopilotA2A.Cli configure-asrdocs-validation.";
+        var marker = $"Managed by FoundryCopilotA2A.Cli configure-{IndexName}-validation.";
         var group = groups.Count == 1 ? groups[0]! : (await RestAsync(context, token, HttpMethod.Post,
             $"{GraphRoot}/groups", new JsonObject
             {
                 ["displayName"] = TesterGroup, ["description"] = marker, ["mailEnabled"] = false,
-                ["securityEnabled"] = true, ["mailNickname"] = "asrdocs-acl-testers",
+                ["securityEnabled"] = true, ["mailNickname"] = $"{IndexName}-acl-testers",
                 ["members@odata.bind"] = new JsonArray($"{GraphRoot}/users/{admin}", $"{GraphRoot}/users/{rmeure}")
             }, ct))!;
         if ((string?)group["description"] != marker || (bool?)group["securityEnabled"] != true ||
@@ -130,7 +129,7 @@ internal static partial class AsrDocsCommands
                 throw new CliException("Unexpected SPA name or existing group claim configuration.");
             var scope = resource["api"]!["oauth2PermissionScopes"]!.AsArray().SingleOrDefault(s =>
                 (string?)s!["value"] == "access_as_user" && (bool?)s["isEnabled"] == true)?["id"]?.GetValue<string>()
-                ?? throw new CliException("Missing active ASR access_as_user scope.");
+                ?? throw new CliException("Missing active ACL access_as_user scope.");
             var clients = resource["api"]!["preAuthorizedApplications"]!.DeepClone().AsArray();
             var entry = clients.SingleOrDefault(c => (string?)c!["appId"] == spa);
             var granted = entry?["delegatedPermissionIds"]?.AsArray().Any(s => (string?)s == scope) == true;

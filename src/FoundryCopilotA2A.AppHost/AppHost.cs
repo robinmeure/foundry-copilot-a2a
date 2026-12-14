@@ -31,7 +31,7 @@ var openAiEndpoint = builder.AddParameter("openai-endpoint", ResolveParameterDef
 var chatDeployment = builder.AddParameter("chat-deployment", ResolveParameterDefault("chat-deployment", "gpt-6.1-sol"), publishValueAsDefault: true);
 var embeddingDeployment = builder.AddParameter("embedding-deployment", ResolveParameterDefault("embedding-deployment", "text-embedding-3-large"), publishValueAsDefault: true);
 var searchEndpoint = builder.AddParameter("search-endpoint", ResolveParameterDefault("search-endpoint"), publishValueAsDefault: true);
-var searchIndex = builder.AddParameter("search-index", ResolveParameterDefault("search-index", "asrlocalrag"), publishValueAsDefault: true);
+var searchIndex = builder.AddParameter("search-index", ResolveParameterDefault("search-index", "localrag"), publishValueAsDefault: true);
 var speechEndpoint = builder.AddParameter("speech-endpoint", ResolveParameterDefault("speech-endpoint"), publishValueAsDefault: true);
 var speechVoice = builder.AddParameter("speech-voice", ResolveParameterDefault("speech-voice", "nl-NL-FennaNeural"), publishValueAsDefault: true);
 var documentEndpoint = builder.AddParameter("document-intelligence-endpoint", ResolveParameterDefault("document-intelligence-endpoint"), publishValueAsDefault: true);
@@ -271,22 +271,25 @@ if (useLiveBackend)
             "CopilotStudio__Agents__kamervragen-knowledge-v3__DirectConnectUrl",
             kamervragenKnowledgeV3DirectConnectUrl);
 
-    var asrDocsEnvironmentId = builder.Configuration["AsrDocsEnvironmentId"];
-    var asrDocsSchemaName = builder.Configuration["AsrDocsSchemaName"];
-    if (!string.IsNullOrWhiteSpace(asrDocsEnvironmentId) ||
-        !string.IsNullOrWhiteSpace(asrDocsSchemaName))
+    var aclDocsEnvironmentId = builder.Configuration["AclDocsEnvironmentId"];
+    var aclDocsSchemaName = builder.Configuration["AclDocsSchemaName"];
+    if (!string.IsNullOrWhiteSpace(aclDocsEnvironmentId) ||
+        !string.IsNullOrWhiteSpace(aclDocsSchemaName))
     {
-        if (string.IsNullOrWhiteSpace(asrDocsEnvironmentId) ||
-            string.IsNullOrWhiteSpace(asrDocsSchemaName))
+        if (string.IsNullOrWhiteSpace(aclDocsEnvironmentId) ||
+            string.IsNullOrWhiteSpace(aclDocsSchemaName))
         {
             throw new InvalidOperationException(
-                "AsrDocsEnvironmentId and AsrDocsSchemaName must both be configured.");
+                "AclDocsEnvironmentId and AclDocsSchemaName must both be configured.");
         }
 
+        var agentId = builder.Configuration["AclDocsAgentId"] ?? "acldocs";
+        if (agentId.Length == 0 || agentId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+            throw new InvalidOperationException("AclDocsAgentId must contain only letters, digits or hyphens.");
         adapter
-            .WithEnvironment("CopilotStudio__Agents__asrdocs__DisplayName", "ASR Docs Knowledge")
-            .WithEnvironment("CopilotStudio__Agents__asrdocs__EnvironmentId", asrDocsEnvironmentId)
-            .WithEnvironment("CopilotStudio__Agents__asrdocs__SchemaName", asrDocsSchemaName);
+            .WithEnvironment($"CopilotStudio__Agents__{agentId}__DisplayName", "ACL Docs Knowledge")
+            .WithEnvironment($"CopilotStudio__Agents__{agentId}__EnvironmentId", aclDocsEnvironmentId)
+            .WithEnvironment($"CopilotStudio__Agents__{agentId}__SchemaName", aclDocsSchemaName);
     }
 
     adapter

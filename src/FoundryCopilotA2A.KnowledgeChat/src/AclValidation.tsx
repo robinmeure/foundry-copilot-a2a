@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useDelegatedAuthentication } from '@foundry-copilot-a2a/chat-shared/authentication.ts'
 import { SettingsSection } from '@foundry-copilot-a2a/chat-shared/SettingsDialog.tsx'
-import { enumerate, pageSizes } from './asrEnumeration.ts'
+import { enumerate, pageSizes } from './aclEnumeration.ts'
 
-export default function AsrValidation({ origin, scope }: { origin: string; scope: string }) {
+export default function AclValidation({ origin, scope, prefix }: { origin: string; scope: string; prefix: string }) {
   const auth = useDelegatedAuthentication(scope)
   const [size, setSize] = useState(5)
   const [status, setStatus] = useState('')
@@ -21,7 +21,7 @@ export default function AsrValidation({ origin, scope }: { origin: string; scope
     setStatus('Checking sign-in...')
     try {
       const token = await auth.getAccessToken()
-      const result = await enumerate(origin, token, size, signal, (pages, chunks) =>
+      const result = await enumerate({ origin, prefix }, token, size, signal, (pages, chunks) =>
         setStatus(`Page ${pages} checked. ${chunks} chunks read.`))
       signal.throwIfAborted()
       setReport(result)
@@ -37,9 +37,9 @@ export default function AsrValidation({ origin, scope }: { origin: string; scope
     }
   }
 
-  return <SettingsSection id="asr-title" title="ASR Docs access check">
+  return <SettingsSection id="acl-title" title="ACL Docs access check">
     <p>Compare all visible chunks with the approved three PDFs for this account. Only metadata is requested.</p>
-    <div className="asr-actions">
+    <div className="acl-actions">
       <label>Page size <select value={size} disabled={running} onChange={event => {
         setSize(Number(event.target.value))
         setReport(undefined)
@@ -47,7 +47,7 @@ export default function AsrValidation({ origin, scope }: { origin: string; scope
       }}>{pageSizes.map(n => <option key={n}>{n}</option>)}</select></label>
       {running ? <button type="button" className="primary-button" onClick={() => active.current?.abort()}>Cancel</button>
         : <button type="button" className="primary-button" disabled={auth.busy} onClick={run}>Run validation</button>}
-      {report && <a download="asrdocs-validation.json"
+      {report && <a download="acldocs-validation.json"
         href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(report, null, 2))}`}>Download JSON</a>}
     </div>
     <p role="status">{status}</p>

@@ -7,12 +7,25 @@ using System.Text.RegularExpressions;
 
 namespace FoundryCopilotA2A.Cli;
 
-internal static partial class AsrDocsCommands
+internal static partial class AclDocsCommands
 {
     private const string SearchApiVersion = "2026-10-01";
-    private const string IndexName = "asrdocs";
-    internal const string IndexOwner = "Managed by FoundryCopilotA2A.Cli provision-asrdocs.";
-    private const string AudienceName = "ASR Docs Users";
+    internal static string ResourcePrefix
+    {
+        get
+        {
+            var prefix = Environment.GetEnvironmentVariable("ACL_DOCS_PREFIX") ?? "acl";
+            return Regex.IsMatch(prefix, @"\A[a-z]{3}\z") ? prefix
+                : throw new CliException("ACL_DOCS_PREFIX must be three lowercase letters.");
+        }
+    }
+    internal static string IndexName => ResourcePrefix + "docs";
+    private static string IndexOwner => $"Managed by FoundryCopilotA2A.Cli provision-{IndexName}.";
+    private static string ApiId => $"{IndexName}-knowledge";
+    private static string ApiOwner => $"Managed by FoundryCopilotA2A.Cli configure-{ApiId}.";
+    private static string DisplayName => $"{ResourcePrefix.ToUpperInvariant()} Docs";
+    private static string AudienceName => $"{DisplayName} Users";
+    private static string CredentialName => $"apim-{IndexName}-obo";
     private const string AudienceRule = "user.accountEnabled -eq true";
     private const int MaxBatchSize = 500;
     private const int MaxChunkCharacters = 8000;
@@ -54,7 +67,7 @@ internal static partial class AsrDocsCommands
             .OrderBy(d => d["id"]!.GetValue<string>(), StringComparer.Ordinal).ToArray();
         if (!files.SetEquals(rows.Select(d => d["fileName"]!.GetValue<string>())) ||
             rows.Select(d => d["id"]!.GetValue<string>()).Distinct().Count() != rows.Length)
-            throw new CliException("Incomplete or duplicate ASR baseline.");
+            throw new CliException("Incomplete or duplicate ACL baseline.");
         var metadata = string.Join("\n", rows.Select(d => $"{d["id"]}\t{d["fileName"]}\t{d["pageNumber"]}"));
         return $"{rows.Length}:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(metadata)))}";
     }
@@ -194,9 +207,9 @@ internal static partial class AsrDocsCommands
         var body = new JsonObject
         {
             ["displayName"] = AudienceName,
-            ["description"] = "All enabled member and guest user accounts for the ASR Docs knowledge agent and connector.",
+            ["description"] = "All enabled member and guest user accounts for the ACL Docs knowledge agent and connector.",
             ["mailEnabled"] = false,
-            ["mailNickname"] = "asrdocs-users",
+            ["mailNickname"] = $"{IndexName}-users",
             ["securityEnabled"] = true,
             ["groupTypes"] = new JsonArray("DynamicMembership"),
             ["membershipRule"] = AudienceRule,
@@ -281,7 +294,7 @@ internal static partial class AsrDocsCommands
             ["ad", "app", "permission", "admin-consent", "--id", apiClientId, "--only-show-errors"], ct);
         await VerifySearchConsentAsync(context, token, apiClientId, searchPrincipalId, ct);
         await EntraCommands.AddFederatedCredentialAsync(context,
-            CommandArguments.Parse(["--client-id", apiClientId, "--principal-id", principalId, "--name", "apim-asrdocs-obo"]), ct);
+            CommandArguments.Parse(["--client-id", apiClientId, "--principal-id", principalId, "--name", CredentialName]), ct);
         context.Out.WriteLine("Verified tenant-wide Search delegated consent and APIM managed-identity federation. No client secret was created.");
         return 0;
     }
@@ -306,8 +319,8 @@ internal static partial class AsrDocsCommands
             File.Exists(Path.Combine(outputDirectory, "apiProperties.json")))
             throw new CliException("Connector export files already exist. Choose a new output directory.");
 
-        const string apiId = "asrdocs-knowledge";
-        const string owner = "Managed by FoundryCopilotA2A.Cli configure-asrdocs-knowledge.";
+        var apiId = ApiId;
+        var owner = ApiOwner;
         var endpoint = $"https://{searchService}.search.windows.net";
         var armToken = await SearchKnowledgeCommands.TokenAsync(context, "https://management.azure.com", ct);
         var searchToken = await SearchKnowledgeCommands.TokenAsync(context, "https://search.azure.com", ct);
@@ -322,7 +335,7 @@ internal static partial class AsrDocsCommands
             $"{endpoint}/indexes/{IndexName}?api-version={SearchApiVersion}", null, ct))!;
         VerifyOwnedIndex(index);
         if (index["description"]?.GetValue<string>() != IndexOwner)
-            throw new CliException($"Index '{IndexName}' is not owned by the ASR Docs ingestion workflow.");
+            throw new CliException($"Index '{IndexName}' is not owned by the ACL Docs ingestion workflow.");
         var columns = SearchKnowledgeContract.ReadColumns(index, "id,title,fileName,pageNumber,content");
         var profile = SearchKnowledgeContract.ReadSearchProfile(index, columns);
         var apiUrl = $"{serviceUrl}/apis/{apiId}";
@@ -358,7 +371,7 @@ internal static partial class AsrDocsCommands
 
         var properties = new JsonObject
         {
-            ["displayName"] = "ASR Docs Knowledge",
+            ["displayName"] = $"{DisplayName} Knowledge",
             ["description"] = owner,
             ["path"] = apiId,
             ["protocols"] = new JsonArray("https"),
@@ -375,7 +388,7 @@ internal static partial class AsrDocsCommands
             var policy = SearchKnowledgeContract.OperationPolicy(route.Id, endpoint, IndexName, columns, profile,
                 enforceAcl: route.Id is "GetItems" or SearchKnowledgeContract.SearchOperation,
                 tenantId: tenantId, oboClientId: apiClientId)
-                .Replace("Kamervragen", "ASR Docs", StringComparison.Ordinal)
+                .Replace("Kamervragen", DisplayName, StringComparison.Ordinal)
                 .Replace("Text of the Dutch parliamentary question or answer. Search this column for topic words.",
                     "Extracted text from the source PDF.", StringComparison.Ordinal);
             await SearchKnowledgeCommands.PutOperationAsync(context, armToken, apiUrl, route,
@@ -389,14 +402,14 @@ internal static partial class AsrDocsCommands
             apiUrl + "?api-version=2024-05-01", null, ct))!;
         if (saved["properties"]?["description"]?.GetValue<string>() != owner ||
             saved["properties"]?["subscriptionRequired"]?.GetValue<bool>() != false)
-            throw new CliException("ASR Docs APIM API configuration verification failed.");
+            throw new CliException("ACL Docs APIM API configuration verification failed.");
 
         Directory.CreateDirectory(outputDirectory);
         var definition = SearchKnowledgeContract.Definition(gatewayUrl, apiId, tenantId, apiClientId, columns);
-        definition["info"]!["title"] = "ASR Docs Knowledge";
-        definition["info"]!["description"] = "Read-only ASR document search with delegated native ACL enforcement.";
+        definition["info"]!["title"] = $"{DisplayName} Knowledge";
+        definition["info"]!["description"] = "Read-only ACL document search with delegated native ACL enforcement.";
         definition["paths"]!["/search"]!["get"]!["description"] =
-            "Search ASR documents. Results and citations are limited by the signed-in user's document permissions.";
+            "Search ACL documents. Results and citations are limited by the signed-in user's document permissions.";
         var connectorProperties = SearchKnowledgeContract.Properties(apiId, tenantId, apiClientId, connectorClientId);
         await File.WriteAllTextAsync(Path.Combine(outputDirectory, "apiDefinition.json"), definition.ToJsonString(), ct);
         await File.WriteAllTextAsync(Path.Combine(outputDirectory, "apiProperties.json"), connectorProperties.ToJsonString(), ct);
@@ -447,7 +460,7 @@ internal static partial class AsrDocsCommands
         var credentials = await context.Processes.CaptureAsync("az",
             ["ad", "app", "federated-credential", "list", "--id", apiClientId, "--output", "json"], ct);
         var hasFederation = JsonNode.Parse(credentials.StandardOutput)!.AsArray().Any(credential =>
-            credential?["name"]?.GetValue<string>() == "apim-asrdocs-obo" &&
+            credential?["name"]?.GetValue<string>() == CredentialName &&
             string.Equals(credential?["issuer"]?.GetValue<string>(),
                 $"https://login.microsoftonline.com/{tenantId}/v2.0", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(credential?["subject"]?.GetValue<string>(), managedIdentityPrincipalId, StringComparison.OrdinalIgnoreCase) &&

@@ -256,7 +256,7 @@ public sealed class AzureContractTests
         using var http = new HttpClient(new Handler(async request =>
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path.EndsWith("/indexes/asrlocalrag", StringComparison.Ordinal))
+            if (path.EndsWith("/indexes/localrag", StringComparison.Ordinal))
             {
                 return Json("""
                 {
@@ -326,7 +326,7 @@ public sealed class AzureContractTests
                 ["OpenAI:EmbeddingDeployment"] = "text-embedding-3-large",
                 ["OpenAI:EmbeddingDimensions"] = "3",
                 ["Search:Endpoint"] = "https://example.search.windows.net",
-                ["Search:Index"] = "asrlocalrag"
+                ["Search:Index"] = "localrag"
             })
             .Build();
 
