@@ -130,7 +130,7 @@ the script, run the following with the actual **connector**, not agent, display 
   -DisplayName "Kamervragen Knowledge OBO v3"
 ```
 
-For ASR use `-DisplayName "ASR Docs Knowledge"`. For duplicate display names
+For duplicate display names
 substitute `-ConnectorName "shared_..."` for `-DisplayName`. Sign in **as the same
 administrator** in both browser prompts (PowerApps Service, then Microsoft Graph).
 The script uses temporary localhost callbacks and keeps tokens in memory only.
@@ -199,7 +199,7 @@ dotnet run --project src\FoundryCopilotA2A.Cli -- diagnose-search-obo `
   --display-name "Kamervragen Knowledge OBO v3"
 ```
 
-Substitute `"ASR Docs Knowledge"` or the target environment's actual connector name.
+Use the connector's actual display name in the target environment.
 For duplicate names use `--connector-name shared_...` instead of `--display-name`.
 The command only reads metadata; it does not invoke Search or change connections.
 `[FAIL]` or an API error returns nonzero. `[CHECK]` requires manual verification even

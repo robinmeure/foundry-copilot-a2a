@@ -9,7 +9,7 @@ as a desktop redirect and grant PowerApps Service > User and Microsoft Graph > D
 (delegated). Sign in to both browser prompts as the same administrator. UserId is the affected
 user's Entra object ID. No SDK, Azure CLI, external module or client secret is required.
 .EXAMPLE
-.\Test-SearchObo.ps1 -TenantId $tenant -AdminClientId $app -EnvironmentId $envId -UserId $user -DisplayName 'ASR Docs Knowledge'
+.\Test-SearchObo.ps1 -TenantId $tenant -AdminClientId $app -EnvironmentId $envId -UserId $user -DisplayName 'Kamervragen Knowledge OBO v3'
 .NOTES
 Run before and after a test-pane question without clicking Create. CHECK means manual review.
 Exit 0: no automated failures. Exit 1: failed check. A terminating error means the run is incomplete.
