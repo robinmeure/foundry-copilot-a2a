@@ -112,6 +112,49 @@ in the explicitly selected tenant. No client secret or new consent grant is crea
 
 #### Search as a Power Platform knowledge connector (preview)
 
+##### PowerShell-only diagnostic (no executable download)
+
+Send just [Test-SearchObo.ps1](./Test-SearchObo.ps1) through an approved channel.
+It runs on Windows PowerShell 5.1 or PowerShell 7 on Windows with a browser and
+network access. No modules, SDK, Azure CLI, executable download or client secret
+are needed. Use your organization's normal script approval/signing process.
+
+Complete the [tenant setup](#one-time-tenant-setup) once. In the folder containing
+the script, run the following with the actual **connector**, not agent, display name:
+
+```powershell
+.\Test-SearchObo.ps1 -TenantId "<tenant-guid>" `
+  -AdminClientId "<diagnostic-app-client-guid>" `
+  -EnvironmentId "<environment-guid>" `
+  -UserId "<affected-user-Entra-object-guid>" `
+  -DisplayName "Kamervragen Knowledge OBO v3"
+```
+
+For ASR use `-DisplayName "ASR Docs Knowledge"`. For duplicate display names
+substitute `-ConnectorName "shared_..."` for `-DisplayName`. Sign in **as the same
+administrator** in both browser prompts (PowerApps Service, then Microsoft Graph).
+The script uses temporary localhost callbacks and keeps tokens in memory only.
+It reads configuration and connection metadata, not conversations or Search data.
+
+Run once before and once after the affected non-maker asks a question in the test
+pane, **without clicking Create**. Compare the user connection timestamps and
+statuses. If a new connection appears without a prompt and the query succeeds,
+that is evidence of silent creation. Don't delete existing connections to retest.
+`[FAIL]` sets `$LASTEXITCODE` to 1. A terminating error means the check is incomplete.
+Even with exit 0, follow `[CHECK]` items: direct grants don't cover group membership,
+and agent settings and channel bindings require [separate verification](../../docs/silent-obo-connections.md#verify).
+
+##### One-time tenant setup
+
+Use a dedicated single-tenant public client app registration, not the Search
+connector's confidential client. Under Authentication, add the **Mobile and desktop
+applications** platform with redirect URI `http://localhost`. Configure delegated
+**PowerApps Service > User** (Access the PowerApps Service API) and **Microsoft
+Graph > Directory.Read.All** and obtain tenant admin consent. No client secret is
+needed. The operator needs permission to inspect the connector and list environment
+connections as an administrator, and a [role that can read delegated grants](https://learn.microsoft.com/graph/api/serviceprincipal-list-oauth2permissiongrants?view=graph-rest-1.0#permissions).
+App consent alone does not grant those roles.
+
 ##### Standalone Windows x64 diagnostic
 
 The build machine needs a .NET 10 compatible SDK. From the repository root:
@@ -127,16 +170,7 @@ access, permission to run the executable and writable temporary storage for .NET
 native libraries. No SDK, shared runtime, PowerShell modules or local admin install is
 required. The build is unsigned unless your organization signs it.
 
-**One-time setup in the target tenant:** use a dedicated single-tenant public client
-app registration, not the Search connector's confidential client. Under Authentication,
-add the **Mobile and desktop applications** platform with redirect URI `http://localhost`.
-Configure delegated **PowerApps Service > User** (Access the PowerApps Service API) and
-**Microsoft Graph > Directory.Read.All** and obtain tenant admin consent. No client secret
-is needed. The operator needs permission to inspect the connector and list environment
-connections as an administrator, and a [role that can read delegated grants](https://learn.microsoft.com/graph/api/serviceprincipal-list-oauth2permissiongrants?view=graph-rest-1.0#permissions).
-App consent alone does not grant those roles.
-
-From the folder containing the executable, run:
+After the same [tenant setup](#one-time-tenant-setup), run from the executable's folder:
 
 ```powershell
 .\SearchOboDiagnostics.exe --tenant-id "<tenant-guid>" `
