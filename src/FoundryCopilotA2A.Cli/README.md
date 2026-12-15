@@ -127,13 +127,18 @@ the script, run the following with the actual **connector**, not agent, display 
   -AdminClientId "<diagnostic-app-client-guid>" `
   -EnvironmentId "<environment-guid>" `
   -UserId "<affected-user-Entra-object-guid>" `
-  -DisplayName "Kamervragen Knowledge OBO v3"
+  -DisplayName "Kamervragen Knowledge OBO v3" `
+  -BotId "<optional-dataverse-bot-guid>"
 ```
 
 For duplicate display names
-substitute `-ConnectorName "shared_..."` for `-DisplayName`. Sign in **as the same
-administrator** in both browser prompts (PowerApps Service, then Microsoft Graph).
-The script uses temporary localhost callbacks and keeps tokens in memory only.
+substitute `-ConnectorName "shared_..."` for `-DisplayName`. Omit `-BotId` to skip
+the calling agent's consent-bypass check. Sign in **once per run** as an administrator.
+The script requests `offline_access` at sign-in and uses the refresh token in memory
+to obtain separate access tokens for PowerApps Service, Dataverse, Power Platform and
+Microsoft Graph as needed. It uses a temporary localhost callback and writes no token
+cache. If Entra requires interaction (for example MFA or consent), or doesn't issue a
+refresh token, use the same administrator for any additional browser prompt.
 It reads configuration and connection metadata, not conversations or Search data.
 
 Run once before and once after the affected non-maker asks a question in the test
@@ -142,7 +147,22 @@ statuses. If a new connection appears without a prompt and the query succeeds,
 that is evidence of silent creation. Don't delete existing connections to retest.
 `[FAIL]` sets `$LASTEXITCODE` to 1. A terminating error means the check is incomplete.
 Even with exit 0, follow `[CHECK]` items: direct grants don't cover group membership,
-and agent settings and channel bindings require [separate verification](../../docs/silent-obo-connections.md#verify).
+and the stored `isSSOSupported` flag, `Invoker` setting and test-pane binding require
+[separate verification](../../docs/silent-obo-connections.md#verify).
+
+The script lists the actual connector operations rather than requiring `GET /search`.
+It checks tenant-wide grants for the configured API and delegated scopes. For
+`.default` or an empty scope list it checks static delegated permissions for the
+identified resource. A missing or ambiguous resource is **not** evidence of consent.
+
+For solution connectors it checks effective Dataverse `ReadAccess` for the user.
+It resolves [Power Platform text variables](https://learn.microsoft.com/connectors/custom-connectors/environment-variables)
+such as `@environmentVariables("publisher_ClientId")` in the client ID, resource,
+scopes, callback, OBO flag, host and base path. These are **not** local shell
+variables. Secret variables and client secrets are not requested. Values are
+current Dataverse values; resave the connector after changing one to update the
+runtime configuration. If the client ID cannot be resolved to a GUID, the script
+reports a failure and skips Graph checks rather than throwing a conversion error.
 
 ##### One-time tenant setup
 
@@ -154,6 +174,15 @@ Graph > Directory.Read.All** and obtain tenant admin consent. No client secret i
 needed. The operator needs permission to inspect the connector and list environment
 connections as an administrator, and a [role that can read delegated grants](https://learn.microsoft.com/graph/api/serviceprincipal-list-oauth2permissiongrants?view=graph-rest-1.0#permissions).
 App consent alone does not grant those roles.
+
+Additional delegated permissions for the PowerShell diagnostic, with admin consent:
+
+- **Dynamics CRM > user_impersonation** for solution connectors or variable references.
+  The operator needs access to the environment, variable definitions and values,
+  user records and effective connector permissions.
+- **Power Platform API > CopilotStudio.AdminActions.Invoke** only for `-BotId`.
+  The operator must be a Power Platform Administrator, AI Administrator or Global
+  Administrator. The script reads the setting only; it never changes consent.
 
 ##### Standalone Windows x64 diagnostic
 

@@ -9,9 +9,23 @@ Describe 'Standalone Search OBO diagnostic' {
     }
     $connectorClient = [guid]::NewGuid()
     $apiClient = [guid]::NewGuid()
+    $solutionId = [guid]::NewGuid()
+    $bot = [guid]::NewGuid()
+    $clientSetting = "$connectorClient"
+    $scopeSetting = "api://$apiClient/access_as_user"
+    $variableType = 100000000
+    $variableValue = "$connectorClient"
+    $solution = $false
+    $access = 'ReadAccess, WriteAccess'
+    $bypass = $true
+    $grantedScopes = 'read access_as_user'
+    BeforeEach {
+        $auth = @{ prompts = 0; scopes = @(); requireInteraction = $false; rotation = 0 }
+    }
 
     # Simulate a browser returning to the real loopback listener. No external requests.
     function Start-Process([string]$FilePath) {
+        $auth.prompts++
         $redirect = [uri]::UnescapeDataString([regex]::Match($FilePath, 'redirect_uri=([^&]+)').Groups[1].Value)
         if ($redirect -notmatch '^http://localhost:\d+/$') { throw 'Unexpected redirect' }
         $state = [regex]::Match($FilePath, 'state=([^&]+)').Groups[1].Value
@@ -23,8 +37,20 @@ Describe 'Standalone Search OBO diagnostic' {
     function Invoke-RestMethod {
         [CmdletBinding()]
         param([uri]$Uri, $Headers, $Method, $Body, $ContentType, $TimeoutSec, $MaximumRedirection, [switch]$UseBasicParsing)
-        if ($Uri.Host -eq 'login.microsoftonline.com' -and $Method -eq 'Post' -and $Body.code -eq 'fixture') {
-            return @{ access_token = 'fixture' }
+        if ($Uri.Host -eq 'login.microsoftonline.com' -and $Method -eq 'Post') {
+            if ($Body.grant_type -eq 'refresh_token') {
+                if ($Body.refresh_token -ne "fixture-$($auth.rotation)") { throw 'Wrong refresh token' }
+                if ($auth.requireInteraction) {
+                    $auth.requireInteraction = $false
+                    $PSCmdlet.ThrowTerminatingError([Management.Automation.ErrorRecord]::new(
+                        [InvalidOperationException]::new('{"error":"interaction_required"}'),
+                        'InvalidGrant', 'AuthenticationError', $null))
+                }
+            }
+            elseif ($Body.code -ne 'fixture') { throw 'Invalid authorization code' }
+            $auth.scopes += $Body.scope
+            $auth.rotation++
+            return @{ access_token = 'fixture'; refresh_token = "fixture-$($auth.rotation)" }
         }
         if ($Method -ne 'Get') { throw 'Unexpected write' }
         switch ($Uri.AbsolutePath) {
@@ -34,19 +60,50 @@ Describe 'Standalone Search OBO diagnostic' {
             '/providers/Microsoft.PowerApps/apis/shared_test' {
                 return @{ properties = @{
                     displayName = 'Test Search'
+                    almMode = $(if ($solution) { 'Solution' } else { 'Environment' })
+                    xrmConnectorId = "$solutionId"
                     apiDefinitions = @{ originalSwaggerUrl = 'https://fixture.blob.core.windows.net/swagger' }
                     connectionParameters = @{ token = @{ oAuthSettings = @{
-                        identityProvider = 'aad'; clientId = "$connectorClient"; redirectUrl = 'https://example.org/redirect'
-                        scopes = @("api://$apiClient/access_as_user")
+                        identityProvider = 'aad'; clientId = $clientSetting; redirectUrl = 'https://example.org/redirect'
+                        scopes = @($scopeSetting)
                         customParameters = @{ enableOnbehalfOfLogin = @{ value = 'true' } }
                     } } }
                 } }
             }
             '/swagger' {
                 if ($Headers.Authorization) { throw 'Unexpected authorization header on definition download' }
+                if ($solution) {
+                    return '{"paths":{"/documents":{"post":{"operationId":"QueryDocs"}}},"securityDefinitions":{"oauth":{}}}'
+                }
                 return '{"paths":{"/search":{"get":{"operationId":"SearchDocuments"}}},"securityDefinitions":{"oauth":{}}}'
             }
             '/providers/Microsoft.PowerApps/apis/shared_test/permissions' { return @{ value = @() } }
+            "/providers/Microsoft.BusinessAppPlatform/environments/$($options.EnvironmentId)" {
+                return @{ properties = @{ linkedEnvironmentMetadata = @{ instanceUrl = 'https://test.crm.dynamics.com/' } } }
+            }
+            '/api/data/v9.2/environmentvariabledefinitions' {
+                return @{ value = @(@{ type = $variableType }) }
+            }
+            "/api/data/v9.2/RetrieveEnvironmentVariableValue(DefinitionSchemaName='test_Client')" {
+                return @{ Value = $variableValue }
+            }
+            "/api/data/v9.2/RetrieveEnvironmentVariableValue(DefinitionSchemaName='test_Resource')" {
+                return @{ Value = "api://$apiClient" }
+            }
+            '/api/data/v9.2/systemusers' {
+                return @{ value = @(@{ systemuserid = "$($options.UserId)" }) }
+            }
+            "/api/data/v9.2/systemusers($($options.UserId))/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)" {
+                if ([uri]::UnescapeDataString($Uri.Query) -notlike "*connectors($solutionId)*") { throw 'Wrong connector' }
+                return @{ AccessRights = $access }
+            }
+            "/copilotstudio/environments/$($options.EnvironmentId)/bots/$bot/api/connectorConsentBypass" {
+                return @{ adminConsentBypass = $bypass }
+            }
+            '/v1.0/servicePrincipals' {
+                if ([uri]::UnescapeDataString($Uri.Query) -notlike '*https://api.example.org*') { throw 'Wrong resource' }
+                return @{ value = @(@{ id = 'resource' }) }
+            }
             "/providers/Microsoft.PowerApps/scopes/admin/environments/$($options.EnvironmentId)/connections" {
                 return @{ nextLink = $nextPage; value = @(
                     @{ properties = @{ createdBy = @{ id = 'maker' }; apiId = '/apis/shared_test'; createdTime = 'wrong-user' } }
@@ -61,6 +118,10 @@ Describe 'Standalone Search OBO diagnostic' {
             }
             "/v1.0/applications(appId='$connectorClient')" {
                 return @{
+                    requiredResourceAccess = @(@{
+                        resourceAppId = "$apiClient"
+                        resourceAccess = @(@{ type = 'Scope'; id = 'read-id' }, @{ type = 'Role'; id = 'role-id' })
+                    })
                     identifierUris = @("api://$connectorClient")
                     web = @{ redirectUris = @('https://example.org/redirect') }
                     api = @{
@@ -70,9 +131,12 @@ Describe 'Standalone Search OBO diagnostic' {
                 }
             }
             "/v1.0/servicePrincipals(appId='$connectorClient')" { return @{ id = 'client' } }
-            "/v1.0/servicePrincipals(appId='$apiClient')" { return @{ id = 'resource' } }
+            "/v1.0/servicePrincipals(appId='$apiClient')" {
+                return @{ id = 'resource'; appId = "$apiClient"; accountEnabled = $true
+                    oauth2PermissionScopes = @(@{ id = 'read-id'; value = 'read'; isEnabled = $true }) }
+            }
             '/v1.0/servicePrincipals/client/oauth2PermissionGrants' {
-                return @{ value = @(@{ consentType = $consent; resourceId = 'resource'; scope = 'read access_as_user' }) }
+                return @{ value = @(@{ consentType = $consent; resourceId = 'resource'; scope = $grantedScopes }) }
             }
             default { throw "Unexpected endpoint: $($Uri.AbsolutePath)" }
         }
@@ -100,5 +164,86 @@ Describe 'Standalone Search OBO diagnostic' {
     It 'rejects a cross-service pagination link' {
         $nextPage = 'https://graph.microsoft.com/next'
         { & $diagnostic @options } | Should Throw 'Unexpected endpoint'
+    }
+
+    It 'resolves a solution variable, checks effective access and agent consent, and accepts custom operations and scopes' {
+        $solution = $true
+        $clientSetting = '@environmentVariables("test_Client")'
+        $scopeSetting = 'https://api.example.org/read'
+        $consent = 'AllPrincipals'
+        $report = (& $diagnostic @options -BotId $bot) -join "`n"
+        $LASTEXITCODE | Should Be 0
+        $report | Should Match '\[PASS\] Dataverse ReadAccess'
+        $report | Should Match '\[PASS\] Agent connector consent bypass'
+        $report | Should Match '\[PASS\] AllPrincipals read'
+        $report | Should Match 'QueryDocs'
+        $report | Should Not Match "$connectorClient"
+        $auth.prompts | Should Be 1
+        $auth.scopes.Count | Should Be 4
+        $auth.scopes[0] | Should Match 'offline_access'
+        $auth.scopes[1] | Should Match 'test.crm.dynamics.com/user_impersonation'
+        $auth.scopes[2] | Should Match 'api.powerplatform.com/copilotstudio.adminactions.invoke'
+        $auth.scopes[3] | Should Match 'graph.microsoft.com/.default'
+    }
+
+    It 'prompts again only for the resource requiring interaction and resumes silent acquisition' {
+        $auth.requireInteraction = $true
+        $consent = 'AllPrincipals'
+        $report = (& $diagnostic @options -BotId $bot) -join "`n"
+        $LASTEXITCODE | Should Be 0
+        $auth.prompts | Should Be 2
+        $auth.scopes.Count | Should Be 3
+        $report | Should Match '\[PASS\] Agent connector consent bypass'
+        $report | Should Not Match 'fixture'
+    }
+
+    It 'reports denied access and disabled bypass even when the client ID is invalid' {
+        $solution = $true
+        $access = 'None'
+        $bypass = $false
+        $clientSetting = 'not-a-guid'
+        $report = (& $diagnostic @options -BotId $bot) -join "`n"
+        $LASTEXITCODE | Should Be 1
+        $report | Should Match '\[FAIL\] Dataverse ReadAccess'
+        $report | Should Match '\[FAIL\] Agent connector consent bypass'
+        $report | Should Match '\[FAIL\] Connector OAuth client ID'
+        $report | Should Not Match 'not-a-guid'
+    }
+
+    It 'skips secret variable values without requesting them or making a Graph lookup' {
+        $variableType = 100000005
+        $clientSetting = "@environmentVariables('test_Secret')"
+        $report = (& $diagnostic @options) -join "`n"
+        $LASTEXITCODE | Should Be 1
+        $report | Should Match 'text variable'
+        $report | Should Not Match 'preauthorization'
+    }
+
+    It 'checks static delegated scopes for .default and does not count unrelated consent' {
+        $consent = 'AllPrincipals'
+        $scopeSetting = "api://$apiClient/.default"
+        $grantedScopes = 'access_as_user read.all'
+        $report = (& $diagnostic @options) -join "`n"
+        $LASTEXITCODE | Should Be 1
+        $report | Should Match '\[FAIL\] AllPrincipals read grant'
+        $report | Should Not Match 'AllPrincipals .default'
+    }
+
+    It 'resolves a resource reference inside multiple scopes and verifies each permission' {
+        $consent = 'AllPrincipals'
+        $scopeSetting = '@environmentVariables("test_Resource")/read @environmentVariables("test_Resource")/write'
+        $report = (& $diagnostic @options) -join "`n"
+        $LASTEXITCODE | Should Be 1
+        $report | Should Match '\[PASS\] AllPrincipals read grant'
+        $report | Should Match '\[FAIL\] AllPrincipals write grant'
+    }
+
+    It 'continues independent checks if Dataverse denies access to a referenced scope' {
+        $scopeSetting = '@environmentVariables("test_Inaccessible")'
+        $report = (& $diagnostic @options) -join "`n"
+        $report | Should Match 'Unable to read environment variable value'
+        $report | Should Match '\[PASS\] Connector callback'
+        $report | Should Match 'delegated consent not verified'
+        $report | Should Not Match '\[PASS\] AllPrincipals'
     }
 }
