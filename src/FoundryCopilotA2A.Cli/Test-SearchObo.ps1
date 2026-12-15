@@ -2,19 +2,136 @@
 
 <#
 .SYNOPSIS
-Checks a Copilot Studio Search connector's silent sign-in prerequisites without changing connections.
+Checks whether a Copilot Studio custom connector is configured for silent on-behalf-of (OBO) sign-in.
+
 .DESCRIPTION
-Use the diagnostic public client's ID, not the connector OAuth client ID. Register http://localhost
-as a desktop redirect and grant PowerApps Service > User and Microsoft Graph > Directory.Read.All
-(delegated). Solution access and text variables require Dynamics CRM > user_impersonation.
-Supply BotId to read the agent setting with Power Platform > CopilotStudio.AdminActions.Invoke.
-Sign in once per run. If Entra requires additional interaction, use the same administrator.
-UserId is the affected user's Entra object ID. No SDK, Azure CLI, external module or client secret is required.
+Run as an administrator to investigate why an end user sees a connection prompt.
+The administrator signs in through the browser. The affected user is identified by
+-UserId and does not need to sign in to this script.
+
+The report lists the connector's endpoint and operations, checks its authentication
+definition and OBO setting, and shows matching user connections. It checks effective
+Dataverse ReadAccess for solution connectors or direct sharing for other connectors.
+It also checks the Entra application, callback, preauthorization, service principals
+and tenant-wide delegated consent. Supply -BotId to check the agent's consent setting.
+
+The script resolves Power Platform text variables such as @environmentVariables("publisher_ClientId")
+from Dataverse. These are not local shell variables. Secret variables are not resolved.
+If a variable changed after the connector was saved, its current value may differ
+from the value in use until the connector is saved again.
+
+This is a read-only configuration check. It does not invoke Search, send a message,
+create or repair connections, grant permissions, or change the agent.
+
+Numbered stages show elapsed time and the current task. Use -Verbose to see silent
+sign-in attempts, API request labels and timings without request URLs or tokens.
+
+.PARAMETER TenantId
+Required GUID. The Microsoft Entra directory (tenant) ID of the target Power Platform
+environment. Find it in the Microsoft Entra admin center under Overview > Tenant ID.
+Use the target directory, not the administrator's home directory if they differ.
+
+.PARAMETER AdminClientId
+Required GUID. The Application (client) ID of the public client app registered for
+this diagnostic. Find it under Entra ID > App registrations > your diagnostic app >
+Overview. Do not use the app's Object ID, the connector's OAuth client ID, the
+administrator's user ID, or a client secret. See NOTES for required permissions.
+
+.PARAMETER EnvironmentId
+Required GUID. The Power Platform environment ID containing the custom connector.
+Find it in the Power Platform admin center under Environments > select environment >
+Details. Do not supply the environment display name, Dataverse URL or organization ID.
+
+.PARAMETER UserId
+Required GUID. The Object ID of the affected end user in the target tenant, found
+under Entra ID > Users > select user > Overview. This identifies whose connector
+access and connections to inspect. It is not an email address, Dataverse system
+user ID or connection ID. For a guest, use the guest object's ID in the target tenant.
+
+.PARAMETER DisplayName
+The custom connector's display name in Power Apps in the selected environment.
+Use the connector name, not the Copilot Studio agent, APIM API or Search index name.
+The name must match exactly one custom connector. Quote names containing spaces.
+Supply exactly one of -DisplayName or -ConnectorName.
+
+.PARAMETER ConnectorName
+The Power Platform connector resource name, for example shared_example_search.
+Use this instead of -DisplayName when display names are duplicated. Supply the
+shared_ name only, not the full API resource path or an individual connection ID.
+The prefix must be followed by 1-200 letters, digits, periods, underscores or hyphens.
+
+.PARAMETER BotId
+Optional GUID. The Dataverse bot ID of the Copilot Studio agent that calls this
+connector, in the same environment. Use the agent ID from its details or the botid
+column in the Dataverse bots table, not the agent schema name or app registration ID.
+If omitted, the report marks the agent consent-bypass check for manual review.
+This check reads the supplied agent's setting; it does not prove the agent uses
+the selected connector.
+
+.INPUTS
+None. The script does not accept pipeline input. Supply parameters by name or splat
+a hashtable. Interactive browser sign-in is required.
+
+.OUTPUTS
+System.String. The success stream contains one line per diagnostic result:
+  [INFO]  Observed metadata, operation names, connection count, creation times and statuses.
+  [PASS]  The named automated check succeeded.
+  [FAIL]  A prerequisite failed or could not be validated, such as an invalid client ID.
+  [CHECK] Manual verification is needed. This can indicate missing access, an optional
+          check that was skipped, or a setting the script cannot verify.
+
+The final [INFO] line counts automated passes and failures and shows total elapsed time.
+Manual [CHECK] items are not counted as passes or failures. Stage announcements and
+sign-in instructions use the information stream. The script has no output parameters
+and does not write a report file by default. After a completed run, inspect $LASTEXITCODE:
+  0  No automated failures. Review any [CHECK] lines before drawing conclusions.
+  1  At least one [FAIL] line was reported.
+A terminating error means the report is incomplete. Handle it with try/catch rather
+than relying on a previous value of $LASTEXITCODE.
+
 .EXAMPLE
 .\Test-SearchObo.ps1 -TenantId $tenant -AdminClientId $app -EnvironmentId $envId -UserId $user -DisplayName 'Kamervragen Knowledge OBO v3'
+
+Checks the custom connector by display name for the specified user. The agent-level
+check is skipped. Set the four variables to the corresponding GUIDs before running.
+
+.EXAMPLE
+$parameters = @{
+    TenantId        = $tenant
+    AdminClientId   = $app
+    EnvironmentId   = $envId
+    UserId          = $user
+    ConnectorName   = 'shared_example_search'
+    BotId           = $bot
+}
+.\Test-SearchObo.ps1 @parameters -Verbose | Tee-Object -FilePath .\SearchObo-report.txt
+$LASTEXITCODE
+
+Checks the connector by resource name and the calling agent by bot ID. Displays the
+report and saves a copy without the progress or verbose messages. Replace the example
+connector name and set the GUID variables.
+Review the report for internal endpoint names and connection metadata before sharing.
+
 .NOTES
-Run before and after a test-pane question without clicking Create. CHECK means manual review.
-Exit 0: no automated failures. Exit 1: failed check. A terminating error means the run is incomplete.
+Requires Windows PowerShell 5.1 or PowerShell 7 on Windows, a browser and network access.
+No SDK, Azure CLI, external module or client secret is required.
+
+Register http://localhost as a mobile and desktop redirect on the diagnostic public
+client. Grant admin consent to these delegated permissions:
+  PowerApps Service > User             Connector metadata and connection inventory.
+  Microsoft Graph > Directory.Read.All Application, service principal and grant checks.
+  Dynamics CRM > user_impersonation    Solution connectors and environment variables.
+  Power Platform API > CopilotStudio.AdminActions.Invoke  Only when using -BotId.
+
+The operator also needs rights to read the relevant environment, connections and
+directory grants. App consent does not assign administrator roles. Sign in once per
+run and use the same administrator if Entra requests additional interaction. Tokens
+are kept in memory only for the run.
+
+To test silent creation, compare reports before and after a non-maker with no existing
+connection asks a test-pane question without clicking Create. A new connection during
+a successful turn without a prompt is evidence of silent creation. Connected alone
+does not prove which connection the agent uses. Never delete connections to retest.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Display')]
 param(
@@ -28,7 +145,6 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
 $authority = "https://login.microsoftonline.com/$TenantId/oauth2/v2.0"
 $powerAppsRoot = 'https://api.powerapps.com/providers/Microsoft.PowerApps'
 $graphRoot = 'https://graph.microsoft.com/v1.0'
@@ -37,13 +153,25 @@ $connectorQuery = "?api-version=2016-11-01&`$filter=$environmentFilter"
 $azureApiConnectionsId = 'fe053c5f-3692-4f14-aef2-ee34fc081cae'
 $affectedUserId = $UserId.ToString()
 
-$failed = $false
+$runTimer = [Diagnostics.Stopwatch]::StartNew()
+$activity = 'Search connector OBO diagnostics'
+$stageCount = if ($BotId) { 7 } else { 6 }
+$checks = @{ Passed = 0; Failed = 0 }
 $tokens = @{ ClientId = $AdminClientId.ToString() }
 
+function Write-Stage([int]$Number, [string]$Task) {
+    $status = "[$Number/$stageCount] $Task"
+    Write-Information "$($runTimer.Elapsed.ToString('hh\:mm\:ss')) $status" -InformationAction Continue
+    Write-Progress -Id 1 -Activity $activity -Status $status -PercentComplete (100 * ($Number - 1) / $stageCount)
+}
+
 function Write-Check([bool]$Passed, [string]$Label) {
-    if ($Passed) { "[PASS] $Label" }
+    if ($Passed) {
+        $checks.Passed++
+        "[PASS] $Label"
+    }
     else {
-        $script:failed = $true
+        $checks.Failed++
         "[FAIL] $Label"
     }
 }
@@ -119,10 +247,12 @@ function Get-AuthorizationBody([string]$Resource, [string]$Scope) {
 
 function Get-ResourceToken([string]$Resource, [string]$Permission = '.default') {
     # One sign-in per run, but each API must receive a token for its own audience.
+    $ProgressPreference = 'SilentlyContinue'
     $scope = "$Resource/$Permission offline_access"
     $silent = [bool]$tokens.Refresh
     while ($true) {
         if ($silent) {
+            Write-Verbose "Requesting access to $Resource using the current administrator sign-in."
             $body = @{
                 client_id = $tokens.ClientId
                 grant_type = 'refresh_token'
@@ -148,6 +278,7 @@ function Get-ResourceToken([string]$Resource, [string]$Permission = '.default') 
         }
     }
     if (-not $result.access_token) { throw "No access token returned for $Resource." }
+    Write-Verbose "Authentication completed for $Resource."
     if ($result.refresh_token) { $tokens.Refresh = $result.refresh_token }
     elseif (-not $silent) {
         $tokens.Refresh = $null
@@ -160,6 +291,8 @@ function Get-ResourceToken([string]$Resource, [string]$Permission = '.default') 
 
 #region Read-only API requests
 function Get-ApiResponse([uri]$Uri, [string]$Service, [string]$Label) {
+    # Suppress web transfer bars, not the script's overall progress.
+    $ProgressPreference = 'SilentlyContinue'
     $headers = @{}
     $allowed = switch ($Service) {
         'PowerApps' {
@@ -188,9 +321,12 @@ function Get-ApiResponse([uri]$Uri, [string]$Service, [string]$Label) {
     if (-not $allowed -or $Uri.Scheme -ne 'https' -or -not $Uri.IsDefaultPort -or $Uri.UserInfo) {
         throw "Unexpected endpoint for $Label."
     }
+    Write-Verbose "[$Service] Reading $Label..."
+    $requestTimer = [Diagnostics.Stopwatch]::StartNew()
     try {
         Invoke-RestMethod -UseBasicParsing -Method Get -Uri $Uri -Headers $headers `
             -MaximumRedirection 0 -TimeoutSec 60 -Verbose:$false
+        Write-Verbose "[$Service] Read $Label in $($requestTimer.ElapsedMilliseconds) ms."
     }
     catch {
         $status = $_.Exception.Response.StatusCode
@@ -481,7 +617,7 @@ function Test-ConnectorAccess($Connector, [string]$DataverseRoot) {
     $direct = Get-ApiCollection -Url $url -Service PowerApps -Label 'connector permissions' | Where-Object {
         $_.properties.principal.id -eq $affectedUserId -and $_.properties.roleName -in 'CanView','CanEdit','Owner'
     }
-    if ($direct) { '[PASS] Direct connector access' }
+    if ($direct) { Write-Check $true 'Direct connector access' }
     else { '[CHECK] No direct grant found. Check group or inherited access to this connector.' }
 }
 
@@ -515,19 +651,40 @@ function Test-AgentConsent([guid]$AgentId) {
 }
 #endregion
 
-$tokens.PowerApps = Get-ResourceToken 'https://service.powerapps.com/'
-$connector = Get-SearchConnector -Name $ConnectorName -Display $DisplayName
-if ($connector.IsSolution -or $connector.UsesVariables) { Connect-Dataverse }
-$dataverseRoot = if ($tokens.Dataverse) { "https://$($tokens.DataverseHost)/api/data/v9.2" }
-$settings = Resolve-ConnectorConfiguration $connector $dataverseRoot
+try {
+    Write-Stage 1 'Signing in to Power Apps'
+    $tokens.PowerApps = Get-ResourceToken 'https://service.powerapps.com/'
 
-Test-ConnectorDefinition $connector $settings
-Test-ConnectorAccess $connector $dataverseRoot
-Write-UserConnectionReport $connector.Name
-if ($BotId) { Test-AgentConsent $BotId }
-else { '[CHECK] Supply -BotId to check agent connector consent bypass.' }
-'[CHECK] Verify Invoker, stored isSSOSupported=true and the affected user''s test-pane (pva-studio) binding.'
-Test-EntraConfiguration $settings
+    Write-Stage 2 'Finding the custom connector and reading its API definition'
+    $connector = Get-SearchConnector -Name $ConnectorName -Display $DisplayName
 
-if ($failed) { exit 1 }
+    Write-Stage 3 'Resolving connector settings and checking OBO authentication'
+    if ($connector.IsSolution -or $connector.UsesVariables) { Connect-Dataverse }
+    $dataverseRoot = if ($tokens.Dataverse) { "https://$($tokens.DataverseHost)/api/data/v9.2" }
+    $settings = Resolve-ConnectorConfiguration $connector $dataverseRoot
+    Test-ConnectorDefinition $connector $settings
+
+    Write-Stage 4 'Checking the affected user''s connector access'
+    Test-ConnectorAccess $connector $dataverseRoot
+
+    Write-Stage 5 'Looking up the affected user''s connections'
+    Write-UserConnectionReport $connector.Name
+
+    if ($BotId) {
+        Write-Stage 6 'Reading the Copilot Studio agent consent setting'
+        Test-AgentConsent $BotId
+    }
+    else { '[CHECK] Supply -BotId to check agent connector consent bypass.' }
+    '[CHECK] Verify Invoker, stored isSSOSupported=true and the affected user''s test-pane (pva-studio) binding.'
+
+    Write-Stage $stageCount 'Checking Entra application settings and delegated consent'
+    Test-EntraConfiguration $settings
+}
+finally {
+    $runTimer.Stop()
+    Write-Progress -Id 1 -Activity $activity -Completed
+}
+
+"[INFO] Automated checks: $($checks.Passed) passed, $($checks.Failed) failed. Elapsed: $($runTimer.Elapsed.ToString('hh\:mm\:ss')). Review [CHECK] items separately."
+if ($checks.Failed) { exit 1 }
 exit 0

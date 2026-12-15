@@ -141,6 +141,12 @@ cache. If Entra requires interaction (for example MFA or consent), or doesn't is
 refresh token, use the same administrator for any additional browser prompt.
 It reads configuration and connection metadata, not conversations or Search data.
 
+The script shows numbered stages with elapsed time and a progress bar in supported
+hosts. Add `-Verbose` to see sign-in attempts and timings for each API request.
+The final report counts automated passes and failures; review `[CHECK]` items
+separately. Pipe to `Tee-Object -FilePath .\SearchObo-report.txt` to save the report
+without the progress messages.
+
 Run once before and once after the affected non-maker asks a question in the test
 pane, **without clicking Create**. Compare the user connection timestamps and
 statuses. If a new connection appears without a prompt and the query succeeds,

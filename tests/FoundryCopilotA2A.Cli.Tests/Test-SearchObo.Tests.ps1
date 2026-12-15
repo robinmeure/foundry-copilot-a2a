@@ -150,6 +150,19 @@ Describe 'Standalone Search OBO diagnostic' {
         $report | Should Match 'first-use; statuses: Connected'
         $report | Should Not Match 'wrong-|fixture'
         $report | Should Match '\[PASS\] AllPrincipals'
+        $report | Should Match 'Automated checks: 6 passed, 0 failed'
+        $report | Should Not Match '\[1/6\]|Reading custom connectors'
+    }
+
+    It 'shows the optional agent stage and safe API timings outside the report' {
+        $consent = 'AllPrincipals'
+        $output = & $diagnostic @options -BotId $bot -Verbose 6>&1 4>&1
+        $stages = @($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] -and "$_" -match '\[\d/7\]' })
+        $stages.Count | Should Be 7
+        "$($stages[5])" | Should Match 'Reading the Copilot Studio agent'
+        $details = ($output | Where-Object { $_ -is [System.Management.Automation.VerboseRecord] }) -join "`n"
+        $details | Should Match 'Read connector settings in \d+ ms'
+        $details | Should Not Match 'fixture|Bearer|authorization_code|refresh_token'
     }
 
     It 'rejects individual consent as evidence of tenant consent' {
@@ -158,6 +171,7 @@ Describe 'Standalone Search OBO diagnostic' {
         $report = (& $diagnostic @options) -join "`n"
         $LASTEXITCODE | Should Be 1
         $report | Should Match '\[FAIL\] AllPrincipals'
+        $report | Should Match 'Automated checks: 5 passed, 1 failed'
         $report | Should Match 'No matching user connection'
     }
 
