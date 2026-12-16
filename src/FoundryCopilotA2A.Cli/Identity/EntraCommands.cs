@@ -128,20 +128,21 @@ internal static partial class EntraCommands
     private static async Task<string> ResolveAccessAsUserScopeIdAsync(
         CliContext context,
         string clientId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string scope = "access_as_user")
     {
         var scopeId = (await AzAsync(
             context,
             cancellationToken,
             "ad", "app", "show",
             "--id", clientId,
-            "--query", "api.oauth2PermissionScopes[?value=='access_as_user' && isEnabled].id | [0]",
+            "--query", $"api.oauth2PermissionScopes[?value=='{scope}' && isEnabled].id | [0]",
             "--output", "tsv"))
             .StandardOutput.Trim();
         return Guid.TryParse(scopeId, out _)
             ? scopeId
             : throw new CliException(
-                $"Application {clientId} does not expose an enabled access_as_user scope.");
+                $"Application {clientId} does not expose an enabled {scope} scope.");
     }
 
     private static string RequireGuid(CommandArguments arguments, string name)

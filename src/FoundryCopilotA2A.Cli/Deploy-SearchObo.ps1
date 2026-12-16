@@ -3,27 +3,45 @@
 .SYNOPSIS
 Preflight, create or reuse an environment Search connector and switch a PAC agent.
 .DESCRIPTION
-Requires Azure CLI and Power Platform CLI signed in as the same operator.
+Requires Azure CLI. Agent workflows also require Power Platform CLI signed in as the same operator.
 Default is read-only. An administrator supplies the two consented applications
 and prepares APIM. No app registrations, grants or gateway policies are modified.
 .PARAMETER Config
 Path to local JSON. Export paths are relative to this file.
+.PARAMETER ConnectorOnly
+Create a new environment connector only. Omit connectorName. No PAC, bot,
+test user or previous connector is required. Preview unless -Apply is supplied.
+.PARAMETER CreateAndSwitch
+Without connectorName, create and verify a connector, pause for Web redirect
+registration, then share and switch the existing SearchDocuments action.
+Requires -GatewayReady to apply. Leaves the draft unpublished unless -Publish.
 .PARAMETER Apply
-Allow changes. Without connectorName, create only and report the callback.
+Allow changes. Without connectorName, stop after creation unless -CreateAndSwitch.
 With connectorName, verify the callback, share and switch the Search action.
 .PARAMETER Publish
-With Apply and connectorName, also publish the entire agent after draft verification.
+With Apply and either connectorName or CreateAndSwitch, publish the entire agent after draft verification.
 .PARAMETER GatewayReady
 Confirm the gateway accepts this exact audience/client pair and preserves user ACLs.
+.PARAMETER SignInAtUtc
+Preview only. Compare the configured user's sign-ins within five minutes of
+an ISO 8601 UTC timestamp ending in Z. Requires Graph sign-in log access.
 .EXAMPLE
 .\Deploy-SearchObo.ps1 -Config .\config.json
+.EXAMPLE
+.\Deploy-SearchObo.ps1 -Config .\ConnectorOnly.json -ConnectorOnly
+.EXAMPLE
+.\Deploy-SearchObo.ps1 -Config .\CreateAndSwitch.json -CreateAndSwitch
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact='High')]
 param(
     [Parameter(Mandatory)][string]$Config,
+    [switch]$ConnectorOnly,
+    [switch]$CreateAndSwitch,
     [switch]$Apply,
     [switch]$Publish,
-    [switch]$GatewayReady
+    [switch]$GatewayReady,
+    [ValidatePattern('^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?Z\z')]
+    [string]$SignInAtUtc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,11 +51,17 @@ $graph = 'https://graph.microsoft.com'
 $power = 'https://api.powerapps.com/providers/Microsoft.PowerApps'
 $apis = "$power/apis"
 $apiConnections = 'fe053c5f-3692-4f14-aef2-ee34fc081cae'
+$firstParty = [ordered]@{
+    'Copilot Studio' = '96ff4394-9197-43aa-b393-6a41652e21f8'
+    'Power Platform API' = '8578e004-a5c6-46e7-913e-12f58912df43'
+    'Connector Management' = '59534ab2-0027-4a45-b9ec-61d1b6b871c9'
+    'Azure API Connections' = $apiConnections
+}
 
 function Invoke-Tool([string]$Tool, [string[]]$Arguments, [string]$HelpText) {
     if (!(Get-Command $Tool -ErrorAction SilentlyContinue)) { throw "Missing $Tool. $HelpText" }
     $result = & $Tool @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "$Tool failed (exit $LASTEXITCODE). $HelpText" }
+    if ($LASTEXITCODE -ne 0) { throw [InvalidOperationException]::new("$Tool failed (exit $LASTEXITCODE). $HelpText") }
     ($result | Where-Object { $_ -is [string] }) -join "`n"
 }
 
@@ -48,6 +72,7 @@ function Invoke-Cloud([string]$Url, [string]$Task, [string]$Access, [hashtable]$
         'graph.microsoft.com' { $graph }
         'api.powerapps.com' { 'https://service.powerapps.com/' }
         'api.bap.microsoft.com' { 'https://service.powerapps.com/' }
+        'api.powerplatform.com' { 'https://api.powerplatform.com' }
         default {
             if (!$org -or $uri.GetLeftPart('Authority') -ne $org) { throw "Unexpected host for $Task." }
             $org
@@ -78,7 +103,8 @@ function Invoke-Cloud([string]$Url, [string]$Task, [string]$Access, [hashtable]$
             429 { 'Service throttled the request. Wait before checking the result.' }
             default { 'Check connectivity, service status and request configuration.' }
         }
-        throw "$Task failed (HTTP $code). $reason Required: $Access. Inspect current state before retrying; prior writes are not rolled back."
+        $notice = if ($Apply) { ' Inspect current state before retrying; prior writes are not rolled back.' }
+        throw [InvalidOperationException]::new("$Task failed (HTTP $code). $reason Required: $Access.$notice")
     }
 }
 
@@ -89,7 +115,7 @@ function Get-Collection([string]$Url, [string]$Task, [string]$Access) {
         if (([uri]$Url).GetLeftPart('Authority') -ne $origin -or $seen[$Url]) { throw "Invalid pagination for $Task." }
         $seen[$Url] = $true
         $page = Invoke-Cloud -Url $Url -Task $Task -Access $Access
-        if ($null -eq $page.value) { throw "No collection returned for $Task." }
+        if ($null -eq $page.value) { throw [InvalidOperationException]::new("No collection returned for $Task.") }
         $page.value
         $Url = $page.'@odata.nextLink' ?? $page.nextLink
     }
@@ -98,11 +124,11 @@ function Get-Collection([string]$Url, [string]$Task, [string]$Access) {
 function Test-Identity {
     $read = 'Entra application, service principal and delegated grant read access'
     $app = Invoke-Cloud -Url "$graph/v1.0/applications(appId='$client')?`$select=api,identifierUris,web,requiredResourceAccess,signInAudience,passwordCredentials" -Task 'Read connector registration' -Access $read
-    $scopes = @($app.api.oauth2PermissionScopes | Where-Object { $_.isEnabled -and $_.value -ceq 'access_as_user' })
+    $scopes = @($app.api.oauth2PermissionScopes | Where-Object { $_.isEnabled -and $_.value -ceq $connectorScope -and $_.id })
     $authorized = $app.api.preAuthorizedApplications | Where-Object { $_.appId -eq $apiConnections -and $_.delegatedPermissionIds -contains $scopes[0].id }
     if ($app.signInAudience -ne 'AzureADMyOrg' -or $app.identifierUris -notcontains "api://$client" -or
         $scopes.Count -ne 1 -or $scopes[0].type -cne $cfg.connectorConsentType -or !$authorized) {
-        throw "Administrator: verify single tenant, api://$client, enabled access_as_user ($($cfg.connectorConsentType)) and Azure API Connections preauthorization on that scope GUID."
+        throw "Administrator: verify single tenant, api://$client, enabled $connectorScope ($($cfg.connectorConsentType)) and Azure API Connections preauthorization on that scope GUID."
     }
     $now = [DateTimeOffset]::UtcNow
     if (!($app.passwordCredentials | Where-Object { [DateTimeOffset]$_.startDateTime -le $now -and [DateTimeOffset]$_.endDateTime -gt $now })) {
@@ -110,17 +136,124 @@ function Test-Identity {
     }
     $sp = Invoke-Cloud -Url "$graph/v1.0/servicePrincipals(appId='$client')?`$select=id,accountEnabled" -Task 'Read OAuth enterprise app' -Access $read
     $backend = Invoke-Cloud -Url "$graph/v1.0/servicePrincipals(appId='$api')?`$select=id,accountEnabled,oauth2PermissionScopes,servicePrincipalNames" -Task 'Read API enterprise app' -Access $read
-    $scope = $backend.oauth2PermissionScopes | Where-Object { $_.isEnabled -and $_.value -ceq 'access_as_user' }
+    $scope = @($backend.oauth2PermissionScopes | Where-Object { $_.isEnabled -and $_.value -ceq $apiScope })
     $permission = $app.requiredResourceAccess | Where-Object { $_.resourceAppId -eq $api }
     if (!$sp.accountEnabled -or !$backend.accountEnabled -or $backend.servicePrincipalNames -notcontains "api://$api" -or
-        !$scope.id -or !($permission.resourceAccess | Where-Object { $_.type -eq 'Scope' -and $_.id -eq $scope.id })) {
-        throw 'Administrator: verify both enterprise apps are enabled and the OAuth app requests the API delegated access_as_user permission.'
+        $scope.Count -ne 1 -or !$scope[0].id -or !($permission.resourceAccess | Where-Object { $_.type -eq 'Scope' -and $_.id -eq $scope[0].id })) {
+        throw "Administrator: verify both enterprise apps are enabled and the OAuth app requests the API delegated $apiScope permission."
     }
     $grants = Get-Collection -Url "$graph/v1.0/servicePrincipals/$($sp.id)/oauth2PermissionGrants" -Task 'Verify delegated consent' -Access $read
-    if (!($grants | Where-Object { $_.resourceId -eq $backend.id -and $_.consentType -eq 'AllPrincipals' -and ($_.scope -split ' ') -ccontains 'access_as_user' })) {
-        throw 'Administrator: grant tenant-wide consent for the OAuth client to the selected API access_as_user scope. No grant was made.'
+    if (!($grants | Where-Object { $_.resourceId -eq $backend.id -and $_.consentType -eq 'AllPrincipals' -and ($_.scope -split ' ') -ccontains $apiScope })) {
+        throw "Administrator: grant tenant-wide consent for the OAuth client to the selected API $apiScope scope. No grant was made."
     }
     $app.web.redirectUris
+}
+
+function Write-FirstUseReadiness {
+    Write-Information "`nSilent OBO readiness (advisory)"
+    $filter = [uri]::EscapeDataString(($firstParty.Values | ForEach-Object { "appId eq '$_'" }) -join ' or ')
+    try {
+        $apps = @(Get-Collection -Url "$graph/v1.0/servicePrincipals?`$select=appId,accountEnabled&`$filter=$filter" -Task 'Read first-party apps' -Access 'Graph enterprise application read')
+        foreach ($entry in $firstParty.GetEnumerator()) {
+            $found = @($apps | Where-Object { $_.appId -eq $entry.Value })
+            if ($found.Count -ne 1 -or $found[0].accountEnabled -isnot [bool]) {
+                Write-Information "  [CHECK] $($entry.Key): enterprise app not verified"
+            }
+            elseif ($found[0].accountEnabled) { Write-Information "  [PASS] $($entry.Key): enabled" }
+            else { Write-Information "  [CHECK] $($entry.Key): disabled" }
+        }
+    }
+    catch [InvalidOperationException] { Write-Information "  [CHECK] $($_.Exception.Message)" }
+
+    try {
+        $url = "https://api.powerplatform.com/copilotstudio/environments/$environment/bots/$bot/api/connectorConsentBypass?api-version=2022-03-01-preview"
+        $setting = Invoke-Cloud -Url $url -Task 'Read agent consent bypass' -Access 'CopilotStudio.AdminActions.Invoke and an active Power Platform administrator role'
+        if ($setting.adminConsentBypass -isnot [bool]) { Write-Information '  [CHECK] Agent consent bypass: unknown response' }
+        elseif ($setting.adminConsentBypass) { Write-Information '  [PASS] Agent consent bypass: enabled' }
+        else { Write-Information '  [CHECK] Agent consent bypass: disabled' }
+    }
+    catch [InvalidOperationException] { Write-Information "  [CHECK] Agent consent bypass unknown. $($_.Exception.Message)" }
+
+    if (!$name) { Write-Information '  [CHECK] Check user connections after pinning connectorName.'; return }
+    try {
+        $url = "$power/scopes/admin/environments/$environment/connections?api-version=2016-11-01"
+        $rows = @(Get-Collection -Url $url -Task 'Read user connections' -Access 'Power Platform administrator' | Where-Object {
+            $_.properties.createdBy.id -eq $user -and ([string]$_.properties.apiId).Split('/')[-1] -eq $name
+        })
+        if (!$rows.Count) { Write-Information '  [PASS] No existing test-user connections. Record this baseline before first use.' }
+        else {
+            Write-Information "  [CHECK] Existing test-user connections: $($rows.Count). Use another unconnected user for first use; do not delete connections."
+            foreach ($row in $rows) {
+                $created = if ($row.properties.createdTime) { ([DateTimeOffset]$row.properties.createdTime).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') } else { 'unknown' }
+                Write-Information "          Created: $created  Status: $($row.properties.statuses.status -join ', ')"
+            }
+        }
+    }
+    catch [InvalidOperationException] { Write-Information "  [CHECK] Connection baseline unknown. $($_.Exception.Message)" }
+}
+
+function Write-SignInComparison([DateTimeOffset]$Anchor) {
+    $from = $Anchor.UtcDateTime.AddMinutes(-5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $until = $Anchor.UtcDateTime.AddMinutes(5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    Write-Information "`nEntra sign-ins | $from to $until"
+    $logs = @{}
+    foreach ($type in 'nonInteractiveUser','interactiveUser') {
+        $filter = [uri]::EscapeDataString("userId eq '$user' and createdDateTime ge $from and createdDateTime le $until and signInEventTypes/any(t: t eq '$type')")
+        try {
+            $logs[$type] = @(Get-Collection -Url "$graph/beta/auditLogs/signIns?`$filter=$filter" -Task "Read $type logs" -Access 'AuditLog.Read.All, Reports Reader and Entra sign-in log licensing')
+        }
+        catch [InvalidOperationException] { Write-Information "  [CHECK] $($_.Exception.Message)" }
+    }
+    $steps = @(
+        @{ Label='Copilot Studio -> Power Platform API'; App=$firstParty['Copilot Studio']; Target=$firstParty['Power Platform API'] }
+        @{ Label='Connector Management -> Azure API Connections'; App=$firstParty['Connector Management']; Target=$apiConnections }
+        @{ Label='Azure API Connections -> Connector OAuth app'; App=$apiConnections; Target=$client }
+        @{ Label='Connector OAuth app -> Backend API'; App=$client; Target=$api }
+        @{ Label='Interactive connector authentication'; App=$client; Target=$api }
+    )
+    $sessions = @{}
+    $firstGap = $null
+    $backendEvents = @()
+    $fallback = 'Inconclusive'
+    for ($i = 0; $i -lt $steps.Count; $i++) {
+        $step = $steps[$i]
+        $interactive = $i -eq 4
+        $type = if ($interactive) { 'interactiveUser' } else { 'nonInteractiveUser' }
+        if (!$logs.ContainsKey($type)) { continue }
+        $events = @($logs[$type] | Where-Object { $_.appId -eq $step.App -and $_.resourceId -eq $step.Target } | Sort-Object createdDateTime)
+        if (!$events.Count) {
+            Write-Information "  [MISS] $($step.Label)"
+            if ($interactive) { $fallback = 'Not observed' }
+            elseif (!$firstGap) { $firstGap = $step.Label }
+        }
+        $next = @{}
+        foreach ($record in $events) {
+            $ok = "$($record.status.errorCode)" -eq '0' -and $record.conditionalAccessStatus -ne 'failure'
+            $level = if ($ok) { 'PASS' } else { 'CHECK' }
+            $time = if ($record.createdDateTime) { [DateTimeOffset]$record.createdDateTime }
+            $stamp = if ($time) { $time.UtcDateTime.ToString('HH:mm:ssZ') } else { 'unknown' }
+            Write-Information "  [$level] $stamp $($step.Label) | code=$($record.status.errorCode) CA=$($record.conditionalAccessStatus) credential=$($record.clientCredentialType)"
+            $id = $record.sessionId
+            if (!$ok -or !$time -or !$id) { continue }
+            if ($interactive) {
+                if ($backendEvents | Where-Object { $_.sessionId -eq $id -and [DateTimeOffset]$_.createdDateTime -ge $time }) {
+                    $fallback = 'Interactive then backend authentication in one session'
+                }
+                continue
+            }
+            if ($i -eq 3) { $backendEvents += $record }
+            # Retain the earliest successful ordered path in each session, allowing same-second events.
+            if (!$next.ContainsKey($id) -and ($i -eq 0 -or ($sessions.ContainsKey($id) -and $sessions[$id] -le $time))) { $next[$id] = $time }
+        }
+        if (!$interactive) { $sessions = $next }
+    }
+    $chain = if (!$logs.ContainsKey('nonInteractiveUser')) { 'Inconclusive' }
+        elseif ($sessions.Count) { 'All four hops observed in order in one session' }
+        else { 'No complete single-session sequence confirmed' }
+    Write-Information "  Non-interactive chain : $chain"
+    Write-Information "  Interactive fallback  : $fallback"
+    if ($firstGap) { Write-Information "  First missing step    : $firstGap" }
+    Write-Information '  Sign-ins cannot prove silent creation. Missing events may reflect caching, aggregation or ingestion delays.'
 }
 
 function Get-Connector([string]$Name) {
@@ -142,18 +275,43 @@ function Get-Connector([string]$Name) {
     $callback.AbsoluteUri
 }
 
+function Get-MatchingConnector {
+    Get-Collection -Url "$apis$query" -Task 'List connectors' -Access 'Power Apps environment and connector read' |
+        Where-Object { $_.properties.displayName -eq $cfg.displayName }
+}
+
 function Invoke-ConnectorCreation {
     $secret = Read-Host 'Connector OAuth client secret (not the secret ID)' -AsSecureString
     if (!$secret.Length) { throw 'A nonempty secret is required.' }
     try {
         $auth.clientSecret = [Net.NetworkCredential]::new('', $secret).Password
         $result = Invoke-Cloud -Url "$apis$query" -Task 'Create environment connector' -Access 'Environment Maker and permission to create custom connectors under environment policies' -Body @{properties=$props}
-        $result.name
     }
     finally {
         $auth.Remove('clientSecret')
         $secret.Dispose()
     }
+    $created = $result.name
+    Write-Information "Created connector: $created"
+    $callback = Get-Connector $created
+    Write-Information "Administrator: add Web redirect $callback on OAuth app $client. Agent unchanged."
+    if (!$ConnectorOnly) { Write-Information "For future runs set connectorName to $created and omit -CreateAndSwitch." }
+    if ($CreateAndSwitch) {
+        Write-Information 'Entra ID > App registrations > OAuth app > Authentication > Web > Redirect URIs. Keep existing URIs.'
+        $answer = Read-Host 'After saving the redirect, type VERIFY to continue or press Enter to stop'
+        if ($answer -ne 'VERIFY') { throw 'Stopped after creation. No sharing or agent changes. Resume with the pinned connectorName.' }
+        if (@(Test-Identity) -cnotcontains $callback) {
+            throw "Web redirect not verified on OAuth app $client. No sharing or agent changes. Resume with connectorName $created after registration."
+        }
+        Write-Information '  [PASS] Web redirect verified in Entra.'
+        return $created
+    }
+}
+
+function Get-TargetReference([string]$TargetName) {
+    $targetRef = "${publisherPrefix}_searchobo.$TargetName.$($client.Replace('-',''))"
+    if ($targetRef.Length -gt 200) { throw 'Generated connection reference exceeds the Dataverse limit of 200 characters.' }
+    $targetRef
 }
 
 function Get-UserAccess {
@@ -250,21 +408,42 @@ function Get-Publication {
 
 $dir = Split-Path -Parent (Resolve-Path -LiteralPath $Config).Path
 $cfg = Get-Content -LiteralPath $Config -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
-$ids = 'tenantId','environmentId','apiClientId','oauthClientId','botId','testUserId'
-$allowed = $ids + @('displayName','exportDirectory','endpoint','connectorConsentType','connectorName','previousConnectorName')
+$ids = 'tenantId','environmentId','apiClientId','oauthClientId'
+$allowed = $ids + @('botId','testUserId','displayName','exportDirectory','endpoint','connectorConsentType','connectorName','previousConnectorName','apiScope','connectorScope')
 if ($cfg -isnot [hashtable] -or @($cfg.Keys | Where-Object { $_ -cnotin $allowed }).Count) { throw 'Unexpected configuration fields. Never include secrets.' }
+if ($CreateAndSwitch -and ($ConnectorOnly -or $cfg.Contains('connectorName') -or $SignInAtUtc)) {
+    throw 'CreateAndSwitch requires a new connector. Omit connectorName, -ConnectorOnly and -SignInAtUtc.'
+}
+if ($ConnectorOnly) {
+    if ($cfg.Contains('connectorName') -or $Publish -or $GatewayReady -or $SignInAtUtc) {
+        throw 'ConnectorOnly creates a new connector. Omit connectorName, -Publish, -GatewayReady and -SignInAtUtc.'
+    }
+}
+else { $ids += 'botId','testUserId' }
 foreach ($key in $ids) {
     if (!($cfg[$key] -as [guid]) -or [guid]$cfg[$key] -eq [guid]::Empty) { throw "Provide a valid $key GUID." }
 }
 $tenant,$environment,$api,$client,$bot,$user = $ids | ForEach-Object { ([guid]$cfg[$_]).ToString() }
 $name = $cfg.connectorName
 $endpoint = $cfg.endpoint
+foreach ($field in 'apiScope','connectorScope') {
+    if (!$cfg.Contains($field)) { $cfg[$field] = 'access_as_user' }
+    if ($cfg[$field] -isnot [string] -or $cfg[$field] -notmatch '^[a-z0-9_][a-z0-9_.-]{0,255}\z') {
+        throw "Provide a bare delegated $field name, not a URI, list or .default."
+    }
+}
+$apiScope = $cfg.apiScope
+$connectorScope = $cfg.connectorScope
+if ($SignInAtUtc) {
+    if ($Apply -or !$name) { throw 'Sign-in comparison requires preview mode and a pinned connectorName.' }
+    $anchor = [DateTimeOffset]::Parse($SignInAtUtc, [Globalization.CultureInfo]::InvariantCulture)
+}
 if ($api -eq $client -or $cfg.connectorConsentType -cnotin 'Admin','User' -or
     ($cfg.Contains('connectorName') -and !$name) -or
     $cfg.displayName -notmatch '^[a-z0-9][a-z0-9 ._-]{0,99}$' -or !$cfg.exportDirectory -or
-    $cfg.previousConnectorName -notmatch '^shared_[\w.-]+$' -or ($name -and $name -notmatch '^shared_[\w.-]+$') -or
+    (!$ConnectorOnly -and $cfg.previousConnectorName -notmatch '^shared_[\w.-]+$') -or ($name -and $name -notmatch '^shared_[\w.-]+$') -or
     $endpoint -notmatch '^https://[a-z0-9.-]+(/[a-z0-9_-]+)+$') { throw 'Invalid configuration. Check names, consent type, distinct app IDs and HTTPS endpoint.' }
-if ($Publish -and (!$Apply -or !$name)) { throw 'Publishing requires -Apply and a pinned connectorName.' }
+if ($Publish -and (!$Apply -or (!$name -and !$CreateAndSwitch))) { throw 'Publishing requires -Apply and either a pinned connectorName or -CreateAndSwitch.' }
 $folder = [IO.Path]::GetFullPath($cfg.exportDirectory,$dir)
 $definition = Get-Content -LiteralPath (Join-Path $folder 'apiDefinition.json') -Raw | ConvertFrom-Json -AsHashtable
 $props = (Get-Content -LiteralPath (Join-Path $folder 'apiProperties.json') -Raw | ConvertFrom-Json -AsHashtable).properties
@@ -277,7 +456,7 @@ if ($definition.swagger -ne '2.0' -or ($definition.schemes -join ',') -ne 'https
     $props.policyTemplateInstances -or $definition.paths.'/search'.get.Contains('security') -or
     $props.capabilities -notcontains 'tabular' -or $props.capabilities -notcontains 'federatedKnowledgeSource' -or
     $props.interfaces.CDPTabular1.revisions.'1'.baseUrl -cne $definition.basePath) { throw 'Expected a trusted, secretless enhanced SearchDocuments export matching endpoint.' }
-$fullScope = "api://$api/access_as_user"
+$fullScope = "api://$api/$apiScope"
 $definition.securityDefinitions.oauth2 = @{type='oauth2';flow='accessCode';authorizationUrl="https://login.microsoftonline.com/$tenant/oauth2/authorize";tokenUrl="https://login.microsoftonline.com/$tenant/oauth2/token";scopes=@{$fullScope='Read documents'}}
 $definition.security = @(@{oauth2=@($fullScope)})
 $auth = @{identityProvider='aad';clientId=$client}
@@ -302,12 +481,37 @@ if ($name) { Write-Information "  Resource      : $name" }
 Write-Information "  Endpoint      : $endpoint"
 Write-Information "  Tenant        : $tenant"
 Write-Information "  Environment   : $environment"
-Write-Information "  Agent         : $bot"
-Write-Information "  Test user     : $user"
+if ($ConnectorOnly) {
+    Write-Information "  OAuth client  : $client"
+    Write-Information "  API resource  : api://$api"
+}
+else {
+    Write-Information "  Agent         : $bot"
+    Write-Information "  Test user     : $user"
+}
+Write-Information "  OAuth scope   : $connectorScope ($($cfg.connectorConsentType))"
+Write-Information "  API scope     : $fullScope"
 Write-Information "`nPreflight"
-Write-Information '  [1/4] Azure CLI, PAC and Dataverse identity'
+if ($ConnectorOnly) { Write-Information '  [1/3] Azure CLI tenant and Power Platform environment' }
+else { Write-Information '  [1/4] Azure CLI, PAC and Dataverse identity' }
 $account = Invoke-Tool -Tool az -Arguments @('account','show','-o','json','--only-show-errors') -HelpText 'Install Azure CLI and run az login.' | ConvertFrom-Json
 if ($account.tenantId -ne $tenant -or $account.user.type -ne 'user') { throw "Use az login --tenant $tenant with an interactive user." }
+if ($ConnectorOnly) {
+    $url = "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/environments/${environment}?api-version=2020-10-01"
+    $targetEnvironment = Invoke-Cloud -Url $url -Task 'Verify environment' -Access 'Power Platform environment read'
+    if ($targetEnvironment.name -ne $environment) { throw 'Power Platform environment mismatch. Check environmentId.' }
+    Write-Information '  [2/3] App registrations, OBO preauthorization, credential dates and delegated consent'
+    $null = Test-Identity
+    Write-Information '  [3/3] Connector display name availability'
+    if (Get-MatchingConnector) { throw 'Display name exists. Choose a unique displayName. No existing connector will be updated.' }
+    Write-Information '  [PASS] Read checks passed. Creation rights and the secret value are not verified.'
+    Write-Information "`nPlan: Create one enhanced environment connector with OBO. Report the Web redirect URI for manual registration."
+    if (!$Apply) { Write-Information 'Preview only. No changes.'; return }
+    if ($PSCmdlet.ShouldProcess("$($cfg.displayName) in $environment for $endpoint", "Create OBO connector with OAuth client $client and scope $fullScope")) {
+        Invoke-ConnectorCreation
+    }
+    return
+}
 $pac = Invoke-Tool -Tool pac -Arguments @('org','who','--json') -HelpText 'Install PAC and select the target environment.' | ConvertFrom-Json
 $org = ([string]$pac.OrgUrl).TrimEnd('/')
 if ($pac.EnvironmentId -ne $environment -or $org -notmatch '^https://[a-z0-9-]+\.crm\d*\.dynamics\.com$') { throw 'PAC environment or Dataverse URL mismatch. Check pac org who.' }
@@ -336,15 +540,21 @@ if (!$alreadyBound) {
         throw 'Draft source differs from previousConnectorName. Verify the agent and its current connection reference.'
     }
     if ($privileges -notcontains 'prvWritebotcomponent') { throw 'Request Dataverse Agent Component write access before changing this agent.' }
+    if ($name -or $CreateAndSwitch) {
+        if ($current -notmatch '^([A-Za-z][A-Za-z0-9]{1,7})_') {
+            throw 'Cannot determine a Dataverse publisher prefix from the current connection reference. Check its logical name.'
+        }
+        $publisherPrefix = $Matches[1]
+    }
 }
 Write-Information '  [4/4] Connector and connection reference prerequisites'
-$existing = @(Get-Collection -Url "$apis$query" -Task 'List connectors' -Access 'Power Apps environment and connector read' | Where-Object { $_.properties.displayName -eq $cfg.displayName })
+$existing = @(Get-MatchingConnector)
 if (!$name -and $existing.Count) { throw "Display name exists. Inspect Power Apps and set connectorName explicitly. Found: $($existing.name -join ', ')" }
 if ($name) {
     if ($existing.Count -ne 1 -or $existing[0].name -ne $name) { throw 'Pinned connector missing or ambiguous. Check the environment and exact resource name.' }
     $callback = Get-Connector $name
     if ($redirects -cnotcontains $callback) { throw "Administrator: register this exact Web redirect on OAuth app $client then retry: $callback" }
-    if (!$alreadyBound) { $logical = "searchobo.$name.$($client.Replace('-',''))" }
+    if (!$alreadyBound) { $logical = Get-TargetReference $name }
     $hasReference = Test-Reference
     $hasAccess = [bool](Get-UserAccess)
     $plan = @(
@@ -355,22 +565,37 @@ if ($name) {
         if ($Publish) { '  Publication     : Publish entire agent' } else { '  Publication     : Skip' }
     ) -join "`n"
 }
+elseif ($CreateAndSwitch) {
+    $hasReference = $false
+    $plan = @(
+        "  Connector       : Create with OBO for $client"
+        '  Web redirect    : Pause for registration and verify in Entra'
+        '  Test user       : Grant CanView'
+        '  Reference       : Create'
+        '  SearchDocuments : Switch to new connector'
+        if ($Publish) { '  Publication     : Publish entire agent' } else { '  Publication     : Skip (draft only)' }
+    ) -join "`n"
+}
 else {
     $hasReference = $false
     $plan = "  Connector     : Create with OBO for $client`n  Next step     : Stop for Web callback registration`n  Agent         : No changes"
 }
 if (!$hasReference -and $privileges -notcontains 'prvCreateconnectionreference') { throw 'Request Dataverse Connection Reference create access before deployment.' }
 Write-Information '  [PASS] Read checks passed. Create, share and publish rights remain untested.'
+Write-FirstUseReadiness
+if ($SignInAtUtc) { Write-SignInComparison $anchor }
 Write-Information "`nDeployment plan`n$plan`n"
 if (!$Apply) { Write-Information 'Preview only. No changes.'; return }
-if ($name -and !$GatewayReady) { throw 'Confirm APIM configuration first. Use -GatewayReady only after verifying audience, caller and downstream delegation.' }
+if (($name -or $CreateAndSwitch) -and !$GatewayReady) { throw 'Confirm APIM configuration first. Use -GatewayReady only after verifying audience, caller and downstream delegation.' }
 $confirmation = "Environment: $environment`nAgent: $bot`nEndpoint: $endpoint`nTest user: $user`n$plan"
 if (!$PSCmdlet.ShouldProcess("Apply the plan for $($cfg.displayName).",$confirmation,"Deploy $($cfg.displayName)")) { return }
 if (!$name) {
-    $created = Invoke-ConnectorCreation
-    Write-Information "Created connector. Pin connectorName in the config before rerunning: $created"
-    $callback = Get-Connector $created
-    Write-Information "Administrator: add Web redirect $callback on OAuth app $client. Agent unchanged."
-    return
+    $name = Invoke-ConnectorCreation
+    if (!$CreateAndSwitch) { return }
+    if ((Get-SearchTopic).data -cne $topic.data -or (Get-ReferenceTarget) -ne "/providers/Microsoft.PowerApps/apis/$($cfg.previousConnectorName)") {
+        throw 'Agent binding changed during Web redirect registration. Review the draft before resuming.'
+    }
+    $connectorId = "/providers/Microsoft.PowerApps/apis/$name"
+    $logical = Get-TargetReference $name
 }
 Switch-SearchTopic

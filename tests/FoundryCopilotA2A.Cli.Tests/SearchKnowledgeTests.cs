@@ -273,6 +273,10 @@ public sealed class SearchKnowledgeTests
              "api": {"oauth2PermissionScopes": [{"id": "other-id", "value": "other", "isEnabled": true}]}}
             """)!;
         var patch = EntraCommands.BuildOnBehalfOfScopePatch(app, "client", "new-id")!;
+        Assert.Equal("User", patch["api"]!["oauth2PermissionScopes"]![1]!["type"]!.GetValue<string>());
+        var admin = EntraCommands.BuildOnBehalfOfScopePatch(app, "client", "new-id", adminOnly: true)!;
+        Assert.Equal("Admin", admin["api"]!["oauth2PermissionScopes"]![1]!["type"]!.GetValue<string>());
+        Assert.Throws<CliException>(() => EntraCommands.BuildOnBehalfOfScopePatch(patch, "client", "new-id", adminOnly: true));
         Assert.Equal(["api://custom", "api://client"], patch["identifierUris"]!.AsArray().Select(u => u!.GetValue<string>()));
         Assert.Equal(["other", "access_as_user"],
             patch["api"]!["oauth2PermissionScopes"]!.AsArray().Select(s => s!["value"]!.GetValue<string>()));
@@ -378,6 +382,17 @@ public sealed class SearchKnowledgeTests
         Assert.Equal([$"audience {v2.Item1}", $"client {v2.Item2}"],
             SearchKnowledgeCommands.DroppedCallers(policy, [callers[0]]));
         Assert.Throws<CliException>(() => SearchKnowledgeCommands.Callers("a", "b", v2.Item1));
+    }
+
+    [Fact]
+    public void CustomScopeRequiresExactDelegatedGrant()
+    {
+        var scope = EntraCommands.KnowledgeScope(CommandArguments.Parse(["--api-scope", "Search.Query.All"]));
+        var grants = JsonNode.Parse("""{"value":[{"consentType":"AllPrincipals","resourceId":"api-sp","scope":"openid Search.Query.All"}]}""")!;
+        Assert.True(EntraCommands.HasAdminGrant(grants, "api-sp", scope));
+        Assert.False(EntraCommands.HasAdminGrant(grants, "api-sp"));
+        Assert.False(EntraCommands.HasAdminGrant(grants, "api-sp", "Search.Query"));
+        Assert.Throws<CliException>(() => EntraCommands.KnowledgeScope(CommandArguments.Parse(["--api-scope", "read write"])));
     }
 
     [Theory]

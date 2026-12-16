@@ -4,20 +4,28 @@ namespace FoundryCopilotA2A.Cli;
 
 internal static partial class EntraCommands
 {
+    internal static string KnowledgeScope(CommandArguments args)
+    {
+        var scope = args.Optional("api-scope", "access_as_user")!;
+        return System.Text.RegularExpressions.Regex.IsMatch(scope, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,255}\z")
+            ? scope : throw new CliException("--api-scope must be a bare delegated scope name.");
+    }
+
     public static async Task<int> GrantKnowledgeConsentAsync(CliContext context, CommandArguments args, CancellationToken ct)
     {
-        args.EnsureOnly("api-client-id", "oauth-client-id", "help");
+        args.EnsureOnly("api-client-id", "oauth-client-id", "api-scope", "help");
+        var scope = KnowledgeScope(args);
         var apiId = RequireGuid(args, "api-client-id");
         var clientId = RequireGuid(args, "oauth-client-id");
-        await ValidateKnowledgeClientAsync(context, apiId, clientId, ct);
-        await GrantVerifiedAdminConsentAsync(context, clientId, apiId, ct);
+        await ValidateKnowledgeClientAsync(context, apiId, clientId, ct, scope);
+        await GrantVerifiedAdminConsentAsync(context, clientId, apiId, ct, scope);
         context.Out.WriteLine("Granted consent for only the dedicated knowledge API scope.");
         return 0;
     }
 
-    internal static async Task ValidateKnowledgeClientAsync(CliContext context, string apiId, string clientId, CancellationToken ct)
+    internal static async Task ValidateKnowledgeClientAsync(CliContext context, string apiId, string clientId, CancellationToken ct, string scope = "access_as_user")
     {
-        var scopeId = await ResolveAccessAsUserScopeIdAsync(context, apiId, ct);
+        var scopeId = await ResolveAccessAsUserScopeIdAsync(context, apiId, ct, scope);
         var result = await AzAsync(context, ct, "ad", "app", "show", "--id", clientId, "-o", "json");
         var app = JsonNode.Parse(result.StandardOutput)!;
         var access = app["requiredResourceAccess"] as JsonArray;
@@ -31,7 +39,7 @@ internal static partial class EntraCommands
 
     // Right after the service principals are created, admin-consent can succeed without storing a grant.
     internal static async Task GrantVerifiedAdminConsentAsync(CliContext context, string clientId, string apiClientId,
-        CancellationToken ct)
+        CancellationToken ct, string scope = "access_as_user")
     {
         var token = await SearchKnowledgeCommands.TokenAsync(context, "https://graph.microsoft.com", ct);
         for (var attempt = 1; ; attempt++)
@@ -41,11 +49,11 @@ internal static partial class EntraCommands
             var api = await ServicePrincipalIdAsync(context, token, apiClientId, ct);
             if (client is not null && api is not null && HasAdminGrant((await SearchKnowledgeCommands.RestAsync(context, token,
                     HttpMethod.Get, $"https://graph.microsoft.com/v1.0/servicePrincipals/{client}/oauth2PermissionGrants",
-                    null, ct))!, api))
+                    null, ct))!, api, scope))
                 return;
             if (attempt == 6)
-                throw new CliException("Admin consent reported success but no tenant-wide access_as_user grant appeared. " +
-                    $"Rerun grant-knowledge-consent --api-client-id {apiClientId} --oauth-client-id {clientId}.");
+                throw new CliException($"Admin consent reported success but no tenant-wide {scope} grant appeared. " +
+                    $"Rerun grant-knowledge-consent --api-client-id {apiClientId} --oauth-client-id {clientId} --api-scope {scope}.");
             context.Out.WriteLine("Admin consent is not visible yet; retrying in 10 seconds...");
             await Task.Delay(TimeSpan.FromSeconds(10), ct);
         }
@@ -56,11 +64,11 @@ internal static partial class EntraCommands
             $"https://graph.microsoft.com/v1.0/servicePrincipals(appId='{appId}')?$select=id", null, ct, allowMissing: true))
         ?["id"]?.GetValue<string>();
 
-    internal static bool HasAdminGrant(JsonNode grants, string apiServicePrincipalId) =>
+    internal static bool HasAdminGrant(JsonNode grants, string apiServicePrincipalId, string scope = "access_as_user") =>
         grants["value"]?.AsArray().Any(g =>
             g?["consentType"]?.GetValue<string>() == "AllPrincipals" &&
             string.Equals(g?["resourceId"]?.GetValue<string>(), apiServicePrincipalId, StringComparison.OrdinalIgnoreCase) &&
-            g?["scope"]?.GetValue<string>().Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("access_as_user") == true) == true;
+            g?["scope"]?.GetValue<string>().Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(scope) == true) == true;
 
     public static async Task<int> RegisterKnowledgeApiAsync(CliContext context, CommandArguments args, CancellationToken ct)
     {
@@ -70,7 +78,8 @@ internal static partial class EntraCommands
 
     internal static async Task<string> CreateKnowledgeApiAsync(CliContext context, CommandArguments args, CancellationToken ct)
     {
-        args.EnsureOnly("display-name", "preauthorize-azure-cli", "resume-client-id", "help");
+        args.EnsureOnly("display-name", "preauthorize-azure-cli", "resume-client-id", "api-scope", "help");
+        var scope = KnowledgeScope(args);
         var name = args.Require("display-name");
         var existing = await AzAsync(context, ct, "ad", "app", "list", "--display-name", name, "--query", "[].appId", "-o", "tsv");
         var resume = args.Optional("resume-client-id");
@@ -87,7 +96,7 @@ internal static partial class EntraCommands
             ["requestedAccessTokenVersion"] = 2,
             ["oauth2PermissionScopes"] = new JsonArray(new JsonObject
             {
-                ["id"] = scopeId, ["value"] = "access_as_user", ["type"] = "Admin", ["isEnabled"] = true,
+                ["id"] = scopeId, ["value"] = scope, ["type"] = "Admin", ["isEnabled"] = true,
                 ["adminConsentDisplayName"] = "Read Search knowledge",
                 ["adminConsentDescription"] = "Read the Search index through API Management as the signed-in user."
             })
@@ -124,7 +133,7 @@ internal static partial class EntraCommands
         var saved = (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, url, null, ct))!;
         if (saved["api"]?["oauth2PermissionScopes"]?.AsArray().Any(s => s?["id"]?.GetValue<string>() == scopeId) != true)
             throw new CliException($"Scope verification failed. Registration {clientId} remains for inspection.");
-        context.Out.WriteLine($"Verified API audience api://{clientId}; scope access_as_user. No secret or public-client flow was created.");
+        context.Out.WriteLine($"Verified API audience api://{clientId}; scope {scope}. No secret or public-client flow was created.");
         return clientId;
     }
 
@@ -133,14 +142,14 @@ internal static partial class EntraCommands
 
     public static async Task<int> EnableConnectorOboAsync(CliContext context, CommandArguments args, CancellationToken ct)
     {
-        args.EnsureOnly("client-id", "help");
+        args.EnsureOnly("client-id", "admin-only-scope", "help");
         var clientId = RequireGuid(args, "client-id");
-        await EnableConnectorOboAsync(context, clientId, ct);
+        await EnableConnectorOboAsync(context, clientId, ct, args.Flag("admin-only-scope"));
         context.Out.WriteLine("Next: republish the connector with publish-search-connector --on-behalf-of-login.");
         return 0;
     }
 
-    internal static async Task EnableConnectorOboAsync(CliContext context, string clientId, CancellationToken ct)
+    internal static async Task EnableConnectorOboAsync(CliContext context, string clientId, CancellationToken ct, bool adminOnly = false)
     {
         var token = await SearchKnowledgeCommands.TokenAsync(context, "https://graph.microsoft.com", ct);
         var url = $"https://graph.microsoft.com/v1.0/applications(appId='{clientId}')";
@@ -158,7 +167,7 @@ internal static partial class EntraCommands
                 "A tenant administrator must provision it first: " +
                 "https://learn.microsoft.com/power-apps/maker/canvas-apps/add-manage-connections");
 
-        var patch = BuildOnBehalfOfScopePatch(app, clientId, Guid.NewGuid().ToString());
+        var patch = BuildOnBehalfOfScopePatch(app, clientId, Guid.NewGuid().ToString(), adminOnly);
         if (patch is not null)
         {
             await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Patch, url, patch, ct);
@@ -176,13 +185,15 @@ internal static partial class EntraCommands
         context.Out.WriteLine("Verified: Azure API Connections can obtain connector tokens for signed-in users.");
     }
 
-    internal static JsonObject? BuildOnBehalfOfScopePatch(JsonNode app, string clientId, string scopeId)
+    internal static JsonObject? BuildOnBehalfOfScopePatch(JsonNode app, string clientId, string scopeId, bool adminOnly = false)
     {
         var uri = $"api://{clientId}";
         var uris = app["identifierUris"]?.AsArray().Select(u => u!.GetValue<string>()).ToList() ?? [];
         var scopes = app["api"]?["oauth2PermissionScopes"]?.AsArray() ?? [];
         if (scopes.Any(s => s?["value"]?.GetValue<string>() == "access_as_user") && OnBehalfOfScopeId(app) is null)
             throw new CliException("The connector client has a disabled access_as_user scope. Enable or remove it first.");
+        if (adminOnly && scopes.Any(s => s?["value"]?.GetValue<string>() == "access_as_user" && s["type"]?.GetValue<string>() != "Admin"))
+            throw new CliException("The existing access_as_user scope is not Admin-only. Refusing to change its consent type.");
         var patch = new JsonObject();
         if (!uris.Contains(uri, StringComparer.OrdinalIgnoreCase))
             patch["identifierUris"] = new JsonArray([.. uris.Append(uri).Select(u => (JsonNode)u)]);
@@ -192,7 +203,7 @@ internal static partial class EntraCommands
             var all = scopes.DeepClone().AsArray();
             all.Add(new JsonObject
             {
-                ["id"] = scopeId, ["value"] = "access_as_user", ["type"] = "User", ["isEnabled"] = true,
+                ["id"] = scopeId, ["value"] = "access_as_user", ["type"] = adminOnly ? "Admin" : "User", ["isEnabled"] = true,
                 ["adminConsentDisplayName"] = "Allow Azure API Connections to obtain tokens on behalf of users",
                 ["adminConsentDescription"] = "Allows the Azure API Connections service to obtain connector tokens on behalf of the signed-in user.",
                 ["userConsentDisplayName"] = "Allow the connector to act on your behalf",

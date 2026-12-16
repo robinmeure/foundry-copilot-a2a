@@ -274,12 +274,14 @@ internal sealed class CliApplication(CliContext context)
             "test-knowledge-search" =>
                 "test-knowledge-search --endpoint <https-search-root> [--index kamervragen-openai] --request-file <json-path>",
             "register-knowledge-api" =>
-                "register-knowledge-api --display-name <name> [--preauthorize-azure-cli] [--resume-client-id <incomplete-app-id>]",
+                "register-knowledge-api --display-name <name> [--api-scope <name>] [--preauthorize-azure-cli] [--resume-client-id <incomplete-app-id>]",
             "grant-knowledge-consent" =>
-                "grant-knowledge-consent --api-client-id <id> --oauth-client-id <id>",
+                "grant-knowledge-consent --api-client-id <id> --oauth-client-id <id> [--api-scope <name>]",
             "enable-connector-obo" =>
                 """
-                enable-connector-obo --client-id <connector-oauth-client-id>
+                enable-connector-obo --client-id <connector-oauth-client-id> [--admin-only-scope]
+
+                --admin-only-scope requests Admin instead of User for a new connector scope.
 
                 Prepares an existing single-tenant connector OAuth client for Copilot Studio
                 on-behalf-of login: exposes api://<client-id>/access_as_user (keeping existing
@@ -520,10 +522,11 @@ internal sealed class CliApplication(CliContext context)
                 """
                 register-oauth-client --api-client-id <api-application-id>
                                       --display-name <name>
+                                      [--api-scope <name>]
                                       [--owner-object-id <object-id>] [--admin-consent]
 
                 Creates a single-tenant confidential OAuth client, grants access to the API's
-                access_as_user scope, and creates its service principal. It intentionally creates
+                selected scope (default access_as_user), and creates its service principal. It intentionally creates
                 no credential or redirect URI; add those only after the target platform generates
                 its callback and an approved secret store is available.
                 """,

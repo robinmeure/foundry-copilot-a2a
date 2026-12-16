@@ -6,6 +6,8 @@
   "apiClientId": "<API application client GUID>",
   "oauthClientId": "<connector application client GUID>",
   "connectorConsentType": "Admin",
+  "connectorScope": "access_as_user",
+  "apiScope": "access_as_user",
   "endpoint": "https://gateway.example.org/documents",
   "exportDirectory": ".\\export",
   "displayName": "Documents OBO Admin Test",

@@ -71,11 +71,15 @@ Publication dates are not a published-content comparison. The browser cache and
 per-user channel binding still require manual verification. Omit to skip agent reads.
 
 .PARAMETER AgentYamlPath
-UTF-8 Copilot Studio agent export. Requires -BotId. Checks the task action,
-connection reference, connector resource, Invoker and stored SSO flag.
+Local UTF-8 Copilot Studio agent YAML export. Requires -BotId. Supply the
+full export with cdsBotId, components, connectionReferences and connectorDefinitions,
+not a single topic. Checks the task action, reference, Invoker and stored SSO flag.
+The script does not download the export. No additional API permission reads this file.
 
 .PARAMETER SnapshotPath
-UTF-8 dialog.json from a single pva-studio test. Requires -AgentYamlPath.
+Local UTF-8 dialog.json from a single pva-studio test. Requires -AgentYamlPath.
+In the Copilot Studio test pane use More > Save snapshot and extract dialog.json.
+Reading this file requires no additional API permission.
 For -WatchFirstUse specify a new path and save the snapshot there during the test.
 
 .PARAMETER WatchFirstUse
@@ -88,7 +92,9 @@ First-use observation window, 10-900 seconds (default 120).
 .PARAMETER CheckSignInLogs
 Read interactive and non-interactive Graph beta sign-ins around the snapshot or
 live test. Compare the silent OBO chain with interactive fallback. Requires
-delegated AuditLog.Read.All and sign-in log reader rights. Advisory only.
+delegated Microsoft Graph AuditLog.Read.All, sign-in log reader rights and
+appropriate Entra licensing. Requires -BotId, -AgentYamlPath and -SnapshotPath.
+See NOTES for optional Conditional Access permissions. Advisory only.
 
 .INPUTS
 None. The script does not accept pipeline input. Supply parameters by name or splat
@@ -135,16 +141,34 @@ report and saves a copy without the progress or verbose messages. Replace the ex
 connector name and set the GUID variables.
 Review the report for internal endpoint names and connection metadata before sharing.
 
+.EXAMPLE
+.\Test-SearchObo.ps1 -TenantId $tenant -AdminClientId $app -EnvironmentId $envId -UserId $user -ConnectorName 'shared_example_search' -BotId $bot -AgentYamlPath .\agent.yml -SnapshotPath .\dialog.json -CheckSignInLogs
+
+Correlates a saved test-pane conversation with the affected user's Entra sign-ins
+within five minutes either side of the first matching action. Export both files
+before running. Keep them private: snapshots may contain returned documents.
+
 .NOTES
 Requires Windows PowerShell 5.1 or PowerShell 7 on Windows, a browser and network access.
 No SDK, Azure CLI, external module or client secret is required.
 
-Register http://localhost as a mobile and desktop redirect on the diagnostic public
-client. Grant admin consent to these delegated permissions:
+Use a dedicated diagnostic public client (-AdminClientId), not the connector
+OAuth app or the backend API app. Register http://localhost as a mobile and
+desktop redirect. In Entra ID > App registrations > diagnostic app > API permissions
+> Add a permission, choose Delegated permissions, not Application permissions.
+Have a tenant administrator grant consent for the checks you need:
   PowerApps Service > User             Connector metadata and connection inventory.
   Microsoft Graph > Directory.Read.All Application, service principal and grant checks.
   Dynamics CRM > user_impersonation    Solution connectors, variables or -BotId.
   Power Platform API > CopilotStudio.AdminActions.Invoke  Only when using -BotId.
+  Microsoft Graph > AuditLog.Read.All  Sign-in events for -CheckSignInLogs.
+  Microsoft Graph > Policy.Read.ConditionalAccess  Optional applied policy counts.
+    Policy.Read.All is a broader alternative; both are not required.
+
+For sign-ins, the operator needs Reports Reader or another supported role and
+appropriate Entra licensing. Applied policy details also require a role such
+as Security Reader. The script uses Microsoft Graph .default; start a new run
+after consent to request a fresh token. No Search API permission is required.
 
 The operator also needs rights to read the relevant environment, connections and
 directory grants. Agent consent requires Power Platform Administrator, AI Administrator

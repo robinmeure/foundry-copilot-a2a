@@ -375,14 +375,15 @@ internal static partial class EntraCommands
         CancellationToken cancellationToken)
     {
         arguments.EnsureOnly(
-            "api-client-id", "display-name", "owner-object-id", "admin-consent", "help");
+            "api-client-id", "display-name", "owner-object-id", "admin-consent", "api-scope", "help");
 
+        var scope = KnowledgeScope(arguments);
         var apiClientId = RequireGuid(arguments, "api-client-id");
         var displayName = arguments.Require("display-name");
         var ownerObjectId = OptionalGuid(arguments, "owner-object-id");
         var tenantId = await ResolveTenantIdAsync(context, cancellationToken);
         var apiScopeId = await ResolveAccessAsUserScopeIdAsync(
-            context, apiClientId, cancellationToken);
+            context, apiClientId, cancellationToken, scope);
 
         var existing = (await AzAsync(
             context,
@@ -438,7 +439,7 @@ internal static partial class EntraCommands
 
             if (arguments.Flag("admin-consent"))
             {
-                await GrantVerifiedAdminConsentAsync(context, clientId, apiClientId, cancellationToken);
+                await GrantVerifiedAdminConsentAsync(context, clientId, apiClientId, cancellationToken, scope);
                 context.Out.WriteLine("Granted and verified administrator consent to the client's delegated API permission.");
             }
 
@@ -446,7 +447,7 @@ internal static partial class EntraCommands
             context.Out.WriteLine("OAuth client created without a credential or redirect URI.");
             context.Out.WriteLine($"TenantId:       {tenantId}");
             context.Out.WriteLine($"ClientId:       {clientId}");
-            context.Out.WriteLine($"Delegated scope: api://{apiClientId}/access_as_user");
+            context.Out.WriteLine($"Delegated scope: api://{apiClientId}/{scope}");
             context.Out.WriteLine($"Cleanup:        delete-app --client-id {clientId}");
             return clientId;
         }
