@@ -9,19 +9,24 @@ internal static partial class EntraCommands
         args.EnsureOnly("api-client-id", "oauth-client-id", "help");
         var apiId = RequireGuid(args, "api-client-id");
         var clientId = RequireGuid(args, "oauth-client-id");
+        await ValidateKnowledgeClientAsync(context, apiId, clientId, ct);
+        await GrantVerifiedAdminConsentAsync(context, clientId, apiId, ct);
+        context.Out.WriteLine("Granted consent for only the dedicated knowledge API scope.");
+        return 0;
+    }
+
+    internal static async Task ValidateKnowledgeClientAsync(CliContext context, string apiId, string clientId, CancellationToken ct)
+    {
         var scopeId = await ResolveAccessAsUserScopeIdAsync(context, apiId, ct);
         var result = await AzAsync(context, ct, "ad", "app", "show", "--id", clientId, "-o", "json");
         var app = JsonNode.Parse(result.StandardOutput)!;
-        var access = app["requiredResourceAccess"]!.AsArray();
-        if (app["signInAudience"]!.GetValue<string>() != "AzureADMyOrg" || access.Count != 1 ||
+        var access = app["requiredResourceAccess"] as JsonArray;
+        if (app["signInAudience"]?.GetValue<string>() != "AzureADMyOrg" || access is not { Count: 1 } ||
             access[0]?["resourceAppId"]?.GetValue<string>() != apiId ||
             access[0]?["resourceAccess"]?.AsArray().Count != 1 ||
             access[0]?["resourceAccess"]?[0]?["id"]?.GetValue<string>() != scopeId ||
             access[0]?["resourceAccess"]?[0]?["type"]?.GetValue<string>() != "Scope")
             throw new CliException("Consent is allowed only for a single-tenant client requesting just this API's delegated scope.");
-        await GrantVerifiedAdminConsentAsync(context, clientId, apiId, ct);
-        context.Out.WriteLine("Granted consent for only the dedicated knowledge API scope.");
-        return 0;
     }
 
     // Right after the service principals are created, admin-consent can succeed without storing a grant.
@@ -59,6 +64,12 @@ internal static partial class EntraCommands
 
     public static async Task<int> RegisterKnowledgeApiAsync(CliContext context, CommandArguments args, CancellationToken ct)
     {
+        await CreateKnowledgeApiAsync(context, args, ct);
+        return 0;
+    }
+
+    internal static async Task<string> CreateKnowledgeApiAsync(CliContext context, CommandArguments args, CancellationToken ct)
+    {
         args.EnsureOnly("display-name", "preauthorize-azure-cli", "resume-client-id", "help");
         var name = args.Require("display-name");
         var existing = await AzAsync(context, ct, "ad", "app", "list", "--display-name", name, "--query", "[].appId", "-o", "tsv");
@@ -77,8 +88,8 @@ internal static partial class EntraCommands
             ["oauth2PermissionScopes"] = new JsonArray(new JsonObject
             {
                 ["id"] = scopeId, ["value"] = "access_as_user", ["type"] = "Admin", ["isEnabled"] = true,
-                ["adminConsentDisplayName"] = "Read parliamentary knowledge",
-                ["adminConsentDescription"] = "Read the parliamentary Search index through API Management as the signed-in user."
+                ["adminConsentDisplayName"] = "Read Search knowledge",
+                ["adminConsentDescription"] = "Read the Search index through API Management as the signed-in user."
             })
         };
         var patch = new JsonObject
@@ -114,7 +125,7 @@ internal static partial class EntraCommands
         if (saved["api"]?["oauth2PermissionScopes"]?.AsArray().Any(s => s?["id"]?.GetValue<string>() == scopeId) != true)
             throw new CliException($"Scope verification failed. Registration {clientId} remains for inspection.");
         context.Out.WriteLine($"Verified API audience api://{clientId}; scope access_as_user. No secret or public-client flow was created.");
-        return 0;
+        return clientId;
     }
 
     // Microsoft's Azure API Connections service obtains tokens for an on-behalf-of connector client.
@@ -124,6 +135,13 @@ internal static partial class EntraCommands
     {
         args.EnsureOnly("client-id", "help");
         var clientId = RequireGuid(args, "client-id");
+        await EnableConnectorOboAsync(context, clientId, ct);
+        context.Out.WriteLine("Next: republish the connector with publish-search-connector --on-behalf-of-login.");
+        return 0;
+    }
+
+    internal static async Task EnableConnectorOboAsync(CliContext context, string clientId, CancellationToken ct)
+    {
         var token = await SearchKnowledgeCommands.TokenAsync(context, "https://graph.microsoft.com", ct);
         var url = $"https://graph.microsoft.com/v1.0/applications(appId='{clientId}')";
         var app = (await SearchKnowledgeCommands.RestAsync(context, token, HttpMethod.Get, url, null, ct))!;
@@ -156,8 +174,6 @@ internal static partial class EntraCommands
         if (!IsOnBehalfOfReady(saved, clientId))
             throw new CliException("On-behalf-of verification failed; inspect the connector client's exposed API.");
         context.Out.WriteLine("Verified: Azure API Connections can obtain connector tokens for signed-in users.");
-        context.Out.WriteLine("Next: republish the connector with publish-search-connector --on-behalf-of-login.");
-        return 0;
     }
 
     internal static JsonObject? BuildOnBehalfOfScopePatch(JsonNode app, string clientId, string scopeId)

@@ -21,6 +21,9 @@ Describe 'Standalone Search OBO diagnostic' {
     $grantedScopes = 'read access_as_user'
     BeforeEach {
         $auth = @{ prompts = 0; scopes = @(); requireInteraction = $false; rotation = 0 }
+        $componentText = ''
+        $passwordDates = @()
+        $denyAgent = $false
     }
 
     # Simulate a browser returning to the real loopback listener. No external requests.
@@ -98,7 +101,23 @@ Describe 'Standalone Search OBO diagnostic' {
                 return @{ AccessRights = $access }
             }
             "/copilotstudio/environments/$($options.EnvironmentId)/bots/$bot/api/connectorConsentBypass" {
+                if ($denyAgent) {
+                    $exception = [InvalidOperationException]::new('private error')
+                    $exception | Add-Member NoteProperty Response @{ StatusCode = [Net.HttpStatusCode]::Forbidden }
+                    throw $exception
+                }
                 return @{ adminConsentBypass = $bypass }
+            }
+            "/api/data/v9.2/bots($bot)" { return @{ publishedon = '2025-01-01T00:00:00Z' } }
+            '/api/data/v9.2/botcomponents' {
+                if ([uri]::UnescapeDataString($Uri.Query) -notlike "*_parentbotid_value eq $bot*") { throw 'Wrong bot' }
+                return @{ value = @(@{ data = $componentText; modifiedon = '2025-01-02T00:00:00Z' }) }
+            }
+            '/api/data/v9.2/connectionreferences' {
+                if ([uri]::UnescapeDataString($Uri.Query) -like "*eq 'docs_ref'*") {
+                    return @{ value = @(@{ connectorid = '/apis/shared_test' }) }
+                }
+                return @{ value = @(@{ connectorid = '/apis/shared_test2' }) }
             }
             '/v1.0/servicePrincipals' {
                 if ([uri]::UnescapeDataString($Uri.Query) -notlike '*https://api.example.org*') { throw 'Wrong resource' }
@@ -118,6 +137,7 @@ Describe 'Standalone Search OBO diagnostic' {
             }
             "/v1.0/applications(appId='$connectorClient')" {
                 return @{
+                    passwordCredentials = $passwordDates
                     requiredResourceAccess = @(@{
                         resourceAppId = "$apiClient"
                         resourceAccess = @(@{ type = 'Scope'; id = 'read-id' }, @{ type = 'Role'; id = 'role-id' })
@@ -140,6 +160,48 @@ Describe 'Standalone Search OBO diagnostic' {
             }
             default { throw "Unexpected endpoint: $($Uri.AbsolutePath)" }
         }
+    }
+
+    It 'checks only the selected action and flags changes after publication despite consent HTTP 403' {
+        $consent = 'AllPrincipals'
+        $denyAgent = $true
+        $componentText = @'
+actions:
+  - kind: InvokeConnectorAction
+    connectionReference: docs_ref
+    connectionProperties:
+      mode: Invoker
+  - kind: InvokeConnectorAction
+    connectionReference: wrong_ref
+    connectionProperties:
+      mode: Maker
+    isSSOSupported: false
+'@
+        $report = (& $diagnostic @options -BotId $bot) -join "`n"
+        $report | Should Match 'HTTP 403.*CopilotStudio.AdminActions.Invoke'
+        $report | Should Match '\[PASS\] Agent reference docs_ref uses Invoker'
+        $report | Should Match 'No explicit isSSOSupported'
+        $report | Should Match 'changed after last publication'
+        $report | Should Match '\[PASS\] AllPrincipals'
+        $report | Should Not Match 'private error|wrong_ref|\[FAIL\]'
+    }
+
+    It 'detects explicit non-Invoker and disabled SSO in JSON without exposing component content' {
+        $consent = 'AllPrincipals'
+        $componentText = '{"actions":[{"connectionReference":"docs_ref","connectionProperties":{"mode":"Maker"},"isSSOSupported":false,"description":"private text"}]}'
+        $report = (& $diagnostic @options -BotId $bot) -join "`n"
+        $LASTEXITCODE | Should Be 1
+        $report | Should Match '\[FAIL\].*observed: Maker'
+        $report | Should Match '\[FAIL\].*isSSOSupported=true'
+        $report | Should Not Match 'private text'
+    }
+
+    It 'reports expiring client password metadata without printing hints' {
+        $consent = 'AllPrincipals'
+        $passwordDates = @(@{ endDateTime = [DateTimeOffset]::UtcNow.AddDays(3); hint = 'private hint' })
+        $report = (& $diagnostic @options) -join "`n"
+        $report | Should Match '\[CHECK\] OAuth client password expires'
+        $report | Should Not Match 'private hint'
     }
 
     It 'finds the correct user and version across pages without reporting unrelated connections' {
@@ -206,7 +268,7 @@ Describe 'Standalone Search OBO diagnostic' {
         $report = (& $diagnostic @options -BotId $bot) -join "`n"
         $LASTEXITCODE | Should Be 0
         $auth.prompts | Should Be 2
-        $auth.scopes.Count | Should Be 3
+        $auth.scopes.Count | Should Be 4
         $report | Should Match '\[PASS\] Agent connector consent bypass'
         $report | Should Not Match 'fixture'
     }

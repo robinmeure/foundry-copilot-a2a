@@ -211,7 +211,7 @@ internal static class ConnectorOboCommands
     internal static int SecurityDefinitionCount(JsonNode swagger) =>
         swagger["securityDefinitions"] is JsonObject definitions ? definitions.Count : 0;
 
-    private static async Task<JsonObject> DownloadDefinitionAsync(CliContext context, JsonObject properties, CancellationToken ct)
+    internal static async Task<JsonObject> DownloadDefinitionAsync(CliContext context, JsonObject properties, CancellationToken ct)
     {
         // A read-only SAS link to the definition as authored; the runtime copy rewrites host and base path.
         var link = properties["apiDefinitions"]?["originalSwaggerUrl"]?.GetValue<string>();

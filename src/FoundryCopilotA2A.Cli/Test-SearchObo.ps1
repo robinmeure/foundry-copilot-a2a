@@ -13,7 +13,8 @@ The report lists the connector's endpoint and operations, checks its authenticat
 definition and OBO setting, and shows matching user connections. It checks effective
 Dataverse ReadAccess for solution connectors or direct sharing for other connectors.
 It also checks the Entra application, callback, preauthorization, service principals
-and tenant-wide delegated consent. Supply -BotId to check the agent's consent setting.
+and tenant-wide delegated consent. Reports password expiry metadata, not secret values.
+Supply -BotId to check agent consent, authoring references and publication timing.
 
 The script resolves Power Platform text variables such as @environmentVariables("publisher_ClientId")
 from Dataverse. These are not local shell variables. Secret variables are not resolved.
@@ -64,9 +65,10 @@ The prefix must be followed by 1-200 letters, digits, periods, underscores or hy
 Optional GUID. The Dataverse bot ID of the Copilot Studio agent that calls this
 connector, in the same environment. Use the agent ID from its details or the botid
 column in the Dataverse bots table, not the agent schema name or app registration ID.
-If omitted, the report marks the agent consent-bypass check for manual review.
-This check reads the supplied agent's setting; it does not prove the agent uses
-the selected connector.
+Requires Dataverse read access to Agent, Agent Component and Connection Reference.
+Checks recognized connector actions for Invoker and explicit isSSOSupported flags.
+Publication dates are not a published-content comparison. The browser cache and
+per-user channel binding still require manual verification. Omit to skip agent reads.
 
 .INPUTS
 None. The script does not accept pipeline input. Supply parameters by name or splat
@@ -120,11 +122,12 @@ Register http://localhost as a mobile and desktop redirect on the diagnostic pub
 client. Grant admin consent to these delegated permissions:
   PowerApps Service > User             Connector metadata and connection inventory.
   Microsoft Graph > Directory.Read.All Application, service principal and grant checks.
-  Dynamics CRM > user_impersonation    Solution connectors and environment variables.
+  Dynamics CRM > user_impersonation    Solution connectors, variables or -BotId.
   Power Platform API > CopilotStudio.AdminActions.Invoke  Only when using -BotId.
 
 The operator also needs rights to read the relevant environment, connections and
-directory grants. App consent does not assign administrator roles. Sign in once per
+directory grants. Agent consent requires Power Platform Administrator, AI Administrator
+or Global Administrator. App consent does not assign administrator roles. Sign in once per
 run and use the same administrator if Entra requests additional interaction. Tokens
 are kept in memory only for the run.
 
@@ -330,6 +333,9 @@ function Get-ApiResponse([uri]$Uri, [string]$Service, [string]$Label) {
     }
     catch {
         $status = $_.Exception.Response.StatusCode
+        if ($Service -eq 'Agent' -and [int]$status -eq 403) {
+            throw [InvalidOperationException]::new('HTTP 403: verify Power Platform API delegated CopilotStudio.AdminActions.Invoke with admin consent, an active Power Platform Administrator, AI Administrator or Global Administrator role, and the bot/environment IDs. Forbidden does not mean bypass is disabled.')
+        }
         throw [InvalidOperationException]::new("Unable to read $Label ($Service $status). Check network access and administrator permissions.")
     }
 }
@@ -535,6 +541,24 @@ function Test-DelegatedConsent($Application, $ClientSp, [string]$Resource, [stri
     }
 }
 
+function Write-CredentialReport($Metadata) {
+    $now = [DateTimeOffset]::UtcNow
+    $active = @($Metadata | Where-Object {
+        $_.endDateTime -and ([DateTimeOffset]$_.endDateTime -gt $now) -and
+            (-not $_.startDateTime -or [DateTimeOffset]$_.startDateTime -le $now)
+    })
+    if (-not $active.Count) {
+        '[CHECK] No currently valid OAuth client password visible. Check expiry and the connector authentication method.'
+        return
+    }
+    foreach ($credential in $active) {
+        $expiry = [DateTimeOffset]$credential.endDateTime
+        $level = if ($expiry -le $now.AddDays(30)) { 'CHECK' } else { 'INFO' }
+        "[$level] OAuth client password expires $($expiry.UtcDateTime.ToString('u'))."
+    }
+    '[INFO] Graph cannot confirm which password the connector uses.'
+}
+
 function Test-EntraConfiguration($Settings) {
     $client = $Settings.ClientId
     if (-not $client -or $client -eq [guid]::Empty) {
@@ -543,7 +567,7 @@ function Test-EntraConfiguration($Settings) {
     }
 
     $tokens.Graph = Get-ResourceToken 'https://graph.microsoft.com'
-    $url = "$graphRoot/applications(appId='$client')?`$select=identifierUris,api,web,requiredResourceAccess"
+    $url = "$graphRoot/applications(appId='$client')?`$select=identifierUris,api,web,requiredResourceAccess,passwordCredentials"
     $app = Get-ApiResponse -Uri $url -Service Graph -Label 'connector application'
     $scope = $app.api.oauth2PermissionScopes | Where-Object { $_.isEnabled -and $_.value -ceq 'access_as_user' }
     $preauthorized = $app.api.preAuthorizedApplications | Where-Object {
@@ -553,6 +577,7 @@ function Test-EntraConfiguration($Settings) {
     Write-Check $oboReady 'Entra OBO client and Azure API Connections preauthorization'
     $registered = $Settings.RedirectUrl -and $app.web.redirectUris -ccontains $Settings.RedirectUrl
     Write-Check $registered 'Connector callback registered on client'
+    Write-CredentialReport $app.passwordCredentials
 
     $url = "$graphRoot/servicePrincipals(appId='$client')?`$select=id,accountEnabled"
     $clientSp = Get-ApiResponse -Uri $url -Service Graph -Label 'client service principal'
@@ -639,6 +664,105 @@ function Write-UserConnectionReport([string]$Name) {
     }
 }
 
+function Get-JsonAction($Node) {
+    if ($Node -is [array]) {
+        foreach ($item in $Node) { Get-JsonAction $item }
+    }
+    elseif ($Node -is [pscustomobject]) {
+        if ($Node.connectionReference -is [string]) { $Node }
+        foreach ($field in $Node.PSObject.Properties) { Get-JsonAction $field.Value }
+    }
+}
+
+function Get-ComponentAction([string]$Text) {
+    if ($Text -notmatch 'connectionReference') { return }
+    if ($Text.TrimStart() -match '^[\[{]') {
+        try { $document = ConvertFrom-Json -InputObject $Text -ErrorAction Stop }
+        catch [ArgumentException] { return }
+        Get-JsonAction $document
+        return
+    }
+    # Only recognize the designer's block format. Never borrow a mode from another action.
+    $lines = $Text -split '\r?\n'
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -notmatch '^(\s*)(?:- )?kind:\s*InvokeConnectorAction\s*$') { continue }
+        $indent = $lines[$i].IndexOf('kind:')
+        $action = @{ connectionProperties = @{} }
+        $inProperties = $false
+        for ($j = $i + 1; $j -lt $lines.Count; $j++) {
+            $line = $lines[$j]
+            if ($line -match '^\s*(#|$)') { continue }
+            $depth = $line.Length - $line.TrimStart().Length
+            if ($depth -lt $indent -or ($depth -eq $indent -and $line.TrimStart().StartsWith('- '))) { break }
+            if ($depth -eq $indent) {
+                $inProperties = $line -match '^\s*connectionProperties:\s*$'
+                if ($line -match '^\s*connectionReference:\s*[''"]?([\w.-]+)[''"]?\s*$') { $action.connectionReference = $Matches[1] }
+                if ($line -match '^\s*isSSOSupported:\s*(true|false)\s*$') { $action.isSSOSupported = $Matches[1] }
+            }
+            elseif ($inProperties -and $depth -eq $indent + 2) {
+                if ($line -match '^\s*mode:\s*(\w+)\s*$') { $action.connectionProperties.mode = $Matches[1] }
+                if ($line -match '^\s*isSSOSupported:\s*(true|false)\s*$') { $action.isSSOSupported = $Matches[1] }
+            }
+        }
+        if ($action.connectionReference) { $action }
+    }
+}
+
+function Test-AgentReference([guid]$AgentId, $Connector, [string]$Root) {
+    if (-not $Root) {
+        '[CHECK] Agent references unavailable. Verify Dynamics CRM user_impersonation and Dataverse read access.'
+        return
+    }
+    try {
+        $publication = Get-ApiResponse -Uri "$Root/bots($AgentId)?`$select=publishedon" -Service Dataverse -Label 'agent publication'
+        if ($publication.publishedon) { "[INFO] Agent last published: $($publication.publishedon)." }
+        else { '[CHECK] No agent publication timestamp available.' }
+        $filter = [uri]::EscapeDataString("_parentbotid_value eq $AgentId and statecode eq 0")
+        $url = "$Root/botcomponents?`$select=data,content,modifiedon&`$filter=$filter"
+        $components = Get-ApiCollection -Url $url -Service Dataverse -Label 'agent components'
+        $references = @{}
+        $found = 0
+        foreach ($component in $components) {
+            foreach ($text in @($component.data, $component.content)) {
+                foreach ($action in (Get-ComponentAction $text)) {
+                    $name = $action.connectionReference
+                    if ($name -notmatch '^[\w.-]+$') { continue }
+                    if (-not $references.ContainsKey($name)) {
+                        $filter = [uri]::EscapeDataString("connectionreferencelogicalname eq '$name'")
+                        $url = "$Root/connectionreferences?`$select=connectorid,_customconnectorid_value&`$filter=$filter"
+                        $references[$name] = @(Get-ApiCollection -Url $url -Service Dataverse -Label 'connection reference')
+                    }
+                    $rows = $references[$name]
+                    if ($rows.Count -ne 1) { continue }
+                    $row = $rows[0]
+                    $resource = ("$($row.connectorid)").TrimEnd('/').Split('/')[-1]
+                    if ($row._customconnectorid_value -and $Connector.Properties.xrmConnectorId) {
+                        if ($row._customconnectorid_value -ne $Connector.Properties.xrmConnectorId) { continue }
+                    }
+                    elseif ($resource -ne $Connector.Name) { continue }
+                    $found++
+                    "[INFO] Agent reference $name matches the selected connector (authoring data)."
+                    $mode = $action.connectionProperties.mode
+                    if ($mode -in 'Invoker','Maker','Embedded') {
+                        Write-Check ($mode -eq 'Invoker') "Agent reference $name uses Invoker (observed: $mode)"
+                    }
+                    else { "[CHECK] Verify Invoker manually for $name; mode missing or unrecognized." }
+                    $sso = $action.isSSOSupported
+                    if ($null -eq $sso) { $sso = $action.connectionProperties.isSSOSupported }
+                    if ("$sso" -in 'true','false') { Write-Check ("$sso" -eq 'true') "Agent reference $name has isSSOSupported=true" }
+                    else { "[CHECK] No explicit isSSOSupported flag for $name. Inspect the stored connector copy." }
+                    if ($publication.publishedon -and $component.modifiedon -and
+                        [DateTimeOffset]$component.modifiedon -gt [DateTimeOffset]$publication.publishedon) {
+                        "[CHECK] Component using $name changed after last publication. Compare the draft and published agent."
+                    }
+                }
+            }
+        }
+        if (-not $found) { '[CHECK] No readable action matched this connector. Verify the agent, connector version, connection reference and Invoker manually.' }
+    }
+    catch [InvalidOperationException] { "[CHECK] Agent reference checks incomplete. $($_.Exception.Message) Verify Dataverse read privileges on Agent, Agent Component and Connection Reference." }
+}
+
 function Test-AgentConsent([guid]$AgentId) {
     try {
         $tokens.Agent = Get-ResourceToken 'https://api.powerplatform.com' 'copilotstudio.adminactions.invoke'
@@ -659,7 +783,7 @@ try {
     $connector = Get-SearchConnector -Name $ConnectorName -Display $DisplayName
 
     Write-Stage 3 'Resolving connector settings and checking OBO authentication'
-    if ($connector.IsSolution -or $connector.UsesVariables) { Connect-Dataverse }
+    if ($connector.IsSolution -or $connector.UsesVariables -or $BotId) { Connect-Dataverse }
     $dataverseRoot = if ($tokens.Dataverse) { "https://$($tokens.DataverseHost)/api/data/v9.2" }
     $settings = Resolve-ConnectorConfiguration $connector $dataverseRoot
     Test-ConnectorDefinition $connector $settings
@@ -671,11 +795,12 @@ try {
     Write-UserConnectionReport $connector.Name
 
     if ($BotId) {
-        Write-Stage 6 'Reading the Copilot Studio agent consent setting'
+        Write-Stage 6 'Reading the Copilot Studio agent consent and connector references'
         Test-AgentConsent $BotId
+        Test-AgentReference -AgentId $BotId -Connector $connector -Root $dataverseRoot
     }
-    else { '[CHECK] Supply -BotId to check agent connector consent bypass.' }
-    '[CHECK] Verify Invoker, stored isSSOSupported=true and the affected user''s test-pane (pva-studio) binding.'
+    else { '[CHECK] Supply -BotId to check agent connector consent bypass and Invoker.' }
+    '[CHECK] Verify the browser-stored isSSOSupported=true and the affected user''s test-pane (pva-studio) binding.'
 
     Write-Stage $stageCount 'Checking Entra application settings and delegated consent'
     Test-EntraConfiguration $settings

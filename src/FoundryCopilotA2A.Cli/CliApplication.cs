@@ -79,6 +79,7 @@ internal sealed class CliApplication(CliContext context)
                 "share-connector" => await ConnectorOboCommands.ShareAsync(context, commandArguments, cancellationToken),
                 "configure-search-knowledge" => await SearchKnowledgeCommands.ConfigureAsync(context, commandArguments, cancellationToken),
                 "publish-search-connector" => await SearchKnowledgeCommands.PublishAsync(context, commandArguments, cancellationToken),
+                "provision-search-connector" => await SearchConnectorProvisioning.RunAsync(context, commandArguments, cancellationToken),
                 "diagnose-search-obo" => await ConnectorOboCommands.DiagnoseSearchAsync(context, commandArguments, cancellationToken),
                 "test-search-knowledge" => await SearchKnowledgeCommands.TestAsync(context, commandArguments, cancellationToken),
                 "ensure-acldocs-audience-group" => await AclDocsCommands.EnsureAudienceGroupAsync(
@@ -215,6 +216,8 @@ internal sealed class CliApplication(CliContext context)
                             Preview or publish a read-only enhanced Search API in existing APIM.
               publish-search-connector
                             Create a Power Platform enhanced connector and register its OAuth callback.
+              provision-search-connector
+                            Preview or provision Entra identities, an enhanced OBO connector and group access.
               diagnose-search-obo
                             Inspect Search connector OBO prerequisites and user connections without changes.
               test-search-knowledge
@@ -405,6 +408,16 @@ internal sealed class CliApplication(CliContext context)
                 Requires Power Platform admin and Graph read access. Does not create or repair connections.
                 """,
 #endif
+            "provision-search-connector" =>
+                """
+                provision-search-connector --config <local-json-file> [--apply]
+
+                Preview offline by default. With --apply, use the signed-in Azure CLI tenant to
+                create the dedicated applications, verify delegated consent, publish the enhanced
+                connector with OBO, and share it with the configured security groups.
+                Reads apiDefinition.json and apiProperties.json. Does not change APIM or agents.
+                Keep the adjacent .state.json to resume without rotating connector credentials.
+                """,
             "publish-search-connector" =>
                 """
                 publish-search-connector --directory <export-directory> --environment-id <guid>

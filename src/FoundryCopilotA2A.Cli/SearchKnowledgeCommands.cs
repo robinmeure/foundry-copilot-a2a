@@ -167,6 +167,15 @@ internal static class SearchKnowledgeCommands
         var onBehalfOf = args.Flag("on-behalf-of-login");
         var definition = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "apiDefinition.json"), ct))!.AsObject();
         var properties = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "apiProperties.json"), ct))!.AsObject();
+        await PublishConnectorAsync(context, definition, properties, environmentId, args.Optional("display-name"),
+            args.Optional("existing-connector-name"), onBehalfOf, ct);
+        return 0;
+    }
+
+    internal static async Task<string> PublishConnectorAsync(CliContext context, JsonObject definition,
+        JsonObject properties, string environmentId, string? displayName, string? existingName, bool onBehalfOf,
+        CancellationToken ct, Func<string, Task>? recordCreation = null)
+    {
         var settings = properties["properties"]!["connectionParameters"]!["token"]!["oAuthSettings"]!;
         var clientId = settings["clientId"]!.GetValue<string>();
         if (!Guid.TryParse(clientId, out _)) throw new CliException("Invalid OAuth client ID.");
@@ -175,8 +184,7 @@ internal static class SearchKnowledgeCommands
             $"https://graph.microsoft.com/v1.0/applications(appId='{clientId}')", null, ct))!;
         if (onBehalfOf && !EntraCommands.IsOnBehalfOfReady(application, clientId))
             throw new CliException($"The OAuth client is not prepared for on-behalf-of login. Run enable-connector-obo --client-id {clientId} first.");
-        var title = args.Optional("display-name", definition["info"]!["title"]!.GetValue<string>());
-        var existingName = args.Optional("existing-connector-name");
+        var title = displayName ?? definition["info"]!["title"]!.GetValue<string>();
         var powerAppsToken = await TokenAsync(context, "https://service.powerapps.com/", ct);
         var apiRoot = "https://api.powerapps.com/providers/Microsoft.PowerApps";
         var filter = Uri.EscapeDataString($"environment eq '{environmentId}'");
@@ -228,23 +236,13 @@ internal static class SearchKnowledgeCommands
         }
         var connectorName = saved["name"]?.GetValue<string>() ?? existingName
             ?? throw new CliException("Power Platform did not return the created connector's resource name.");
+        if (recordCreation is not null)
+            await recordCreation(connectorName);
         var savedResponse = (await RestAsync(context, powerAppsToken, HttpMethod.Get,
             $"{apiRoot}/apis/{Uri.EscapeDataString(connectorName)}?api-version=2016-11-01&$filter={filter}", null, ct))!;
-        var savedProperties = savedResponse["properties"]!;
-        var capabilities = savedProperties["capabilities"]!.AsArray()
-            .Select(value => value!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-        if (!capabilities.Contains("tabular") || !capabilities.Contains("federatedKnowledgeSource"))
-            throw new CliException("The saved connector is not registered as a federated knowledge source.");
-        if (savedProperties["interfaces"]?["CDPTabular1"]?["revisions"]?["1"] is null)
-            throw new CliException("The saved connector is missing the enhanced tabular interface.");
-        var savedOAuth = savedProperties["connectionParameters"]!["token"]!["oAuthSettings"]!;
-        if (OnBehalfOfLoginEnabled(savedOAuth) != onBehalfOf)
-            throw new CliException($"The saved connector did not persist on-behalf-of login={onBehalfOf.ToString().ToLowerInvariant()}.");
-        var redirect = savedOAuth["redirectUrl"]!.GetValue<string>();
-        if (!Uri.TryCreate(redirect, UriKind.Absolute, out var callback) || callback.Scheme != "https" ||
-            !callback.Host.EndsWith(".consent.azure-apim.net", StringComparison.OrdinalIgnoreCase) ||
-            callback.AbsolutePath == "/redirect")
-            throw new CliException("The connector was published, but its unique OAuth callback could not be verified.");
+        var savedProperties = savedResponse["properties"]
+            ?? throw new CliException("The saved connector has no properties.");
+        var callback = VerifyPublishedConnector(savedProperties, onBehalfOf);
         await EntraCommands.RegisterWebRedirectAsync(context,
             CommandArguments.Parse(["--client-id", clientId, "--redirect-uri", callback.AbsoluteUri]), ct);
         foreach (var key in priorCredentials)
@@ -252,10 +250,31 @@ internal static class SearchKnowledgeCommands
                 new JsonObject { ["keyId"] = key }, ct);
         context.Out.WriteLine($"{(existing is null ? "Created" : "Updated")} verified enhanced connector: {savedProperties["displayName"]!.GetValue<string>()} (resource {connectorName}).");
         context.Out.WriteLine($"OAuth callback registered. Credential expires {password["endDateTime"]}.");
-        context.Out.WriteLine(onBehalfOf
-            ? "On-behalf-of login is enabled: Copilot Studio creates each user's connection from their sign-in. Run share-connector for its users; users who can't view the connector get a connection card instead."
-            : "Create a user connection in Power Platform, then select the connector under Copilot Studio > Add knowledge > Advanced.");
-        return 0;
+        if (recordCreation is null)
+            context.Out.WriteLine(onBehalfOf
+                ? "On-behalf-of login is enabled: Copilot Studio creates each user's connection from their sign-in. Run share-connector for its users; users who can't view the connector get a connection card instead."
+                : "Create a user connection in Power Platform, then select the connector under Copilot Studio > Add knowledge > Advanced.");
+        return connectorName;
+    }
+
+    internal static Uri VerifyPublishedConnector(JsonNode savedProperties, bool onBehalfOf)
+    {
+        var capabilities = savedProperties["capabilities"]?.AsArray()
+            .Select(value => value!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+        if (capabilities is null || !capabilities.Contains("tabular") || !capabilities.Contains("federatedKnowledgeSource"))
+            throw new CliException("The saved connector is not registered as a federated knowledge source.");
+        if (savedProperties["interfaces"]?["CDPTabular1"]?["revisions"]?["1"] is null)
+            throw new CliException("The saved connector is missing the enhanced tabular interface.");
+        var savedOAuth = savedProperties["connectionParameters"]?["token"]?["oAuthSettings"]
+            ?? throw new CliException("The saved connector has no OAuth settings.");
+        if (OnBehalfOfLoginEnabled(savedOAuth) != onBehalfOf)
+            throw new CliException($"The saved connector did not persist on-behalf-of login={onBehalfOf.ToString().ToLowerInvariant()}.");
+        var redirect = savedOAuth["redirectUrl"]?.GetValue<string>();
+        if (!Uri.TryCreate(redirect, UriKind.Absolute, out var callback) || callback.Scheme != "https" ||
+            !callback.Host.EndsWith(".consent.azure-apim.net", StringComparison.OrdinalIgnoreCase) ||
+            callback.AbsolutePath == "/redirect")
+            throw new CliException("The connector was published, but its unique OAuth callback could not be verified.");
+        return callback;
     }
 
     // Several connectors can share one OAuth client; each rotates only its own secret.
@@ -438,11 +457,11 @@ internal static class SearchKnowledgeCommands
         {
             foreach (var (name, value) in obj)
             {
-                if (name.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+                if (value is JsonValue scalar && (name.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
                     name.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-                    name.Contains("token", StringComparison.OrdinalIgnoreCase))
+                    name.Contains("token", StringComparison.OrdinalIgnoreCase)))
                 {
-                    if (value is JsonValue scalar && scalar.TryGetValue<string>(out var text) &&
+                    if (scalar.TryGetValue<string>(out var text) &&
                         !string.IsNullOrEmpty(text))
                         yield return text;
                 }

@@ -25,9 +25,9 @@ internal sealed class ExternalCommandException(
     }
 }
 
-internal sealed class ProcessRunner
+internal class ProcessRunner
 {
-    public async Task<CommandResult> CaptureAsync(
+    public virtual async Task<CommandResult> CaptureAsync(
         string fileName,
         IEnumerable<string> arguments,
         CancellationToken cancellationToken,

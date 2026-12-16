@@ -362,6 +362,18 @@ internal static partial class EntraCommands
         CommandArguments arguments,
         CancellationToken cancellationToken)
     {
+        await CreateOAuthClientAsync(context, arguments, cancellationToken);
+        context.Out.WriteLine(
+            "Next: create the credential in an approved secret store, configure the " +
+            "Copilot Studio connection, then register its generated callback.");
+        return 0;
+    }
+
+    internal static async Task<string> CreateOAuthClientAsync(
+        CliContext context,
+        CommandArguments arguments,
+        CancellationToken cancellationToken)
+    {
         arguments.EnsureOnly(
             "api-client-id", "display-name", "owner-object-id", "admin-consent", "help");
 
@@ -435,11 +447,8 @@ internal static partial class EntraCommands
             context.Out.WriteLine($"TenantId:       {tenantId}");
             context.Out.WriteLine($"ClientId:       {clientId}");
             context.Out.WriteLine($"Delegated scope: api://{apiClientId}/access_as_user");
-            context.Out.WriteLine(
-                "Next: create the credential in an approved secret store, configure the " +
-                "Copilot Studio connection, then register its generated callback.");
             context.Out.WriteLine($"Cleanup:        delete-app --client-id {clientId}");
-            return 0;
+            return clientId;
         }
         catch
         {

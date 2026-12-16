@@ -111,7 +111,7 @@ internal static partial class EntraCommands
         return 0;
     }
 
-    private static async Task<string> ResolveTenantIdAsync(
+    internal static async Task<string> ResolveTenantIdAsync(
         CliContext context,
         CancellationToken cancellationToken)
     {

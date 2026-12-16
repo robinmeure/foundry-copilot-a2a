@@ -112,6 +112,78 @@ in the explicitly selected tenant. No client secret or new consent grant is crea
 
 #### Search as a Power Platform knowledge connector (preview)
 
+##### Provision from PowerShell using an existing enhanced export
+
+Use a managed Windows machine with the .NET 10 SDK (or compatible SDK and
+.NET 10 runtime) and Azure CLI. Run from the repository root. Unlike the
+read-only diagnostic below, this workflow runs the provisioning CLI.
+
+1. Create `.azure\search-connector.local\export` and copy in the secretless
+   `apiDefinition.json` and `apiProperties.json` produced by `configure-search-knowledge`.
+   Use a trusted export for the **target** HTTPS APIM endpoint. It must include the
+   five tabular discovery/data operations and `SearchDocuments` (`GET /search`).
+   Generic Swagger, solution imports and environment-variable substitution are not supported.
+2. Save this as `.azure\search-connector.local\config.json`, replacing the placeholders:
+
+```json
+{
+  "tenantId": "<Entra tenant GUID>",
+  "environmentId": "<Power Platform environment GUID>",
+  "exportDirectory": ".\\export",
+  "displayName": "Documents Knowledge",
+  "apiDisplayName": "Documents Knowledge API",
+  "oauthDisplayName": "Documents Knowledge OAuth",
+  "groupIds": ["<Entra security group object GUID>"]
+}
+```
+
+`exportDirectory` is relative to the configuration file. `displayName` names the
+custom connector; the other names identify two new, dedicated single-tenant apps.
+Supply one or more distinct security groups for connector view access. Never put
+credentials in the configuration or export.
+
+3. Preview locally. Check the tenant, environment, APIM destination, names and
+   groups. Preview does not check live permissions, name availability or APIM.
+
+```powershell
+$cli = '.\src\FoundryCopilotA2A.Cli'
+$config = '.\.azure\search-connector.local\config.json'
+dotnet run --project $cli -- provision-search-connector --config $config
+```
+
+4. To apply, sign in with rights to read groups, organization and grants, manage
+   app registrations and service principals, grant tenant-wide delegated consent,
+   and create and share connectors in the target environment. The Azure API
+   Connections service principal must already exist. Do not switch Azure CLI
+   accounts during the run.
+
+```powershell
+az login --tenant (Get-Content $config -Raw | ConvertFrom-Json).tenantId
+if ($LASTEXITCODE -eq 0) {
+    dotnet run --project $cli -- provision-search-connector --config $config --apply
+}
+```
+
+Apply creates both apps and service principals, verifies tenant-wide `access_as_user`
+consent, preauthorizes Azure API Connections, and binds the export in memory.
+It publishes an environment connector with OBO enabled, registers its unique
+callback and grants `CanView` to the groups. The six-month credential is sent
+to Power Platform, not saved in the export or state. Plan renewal separately.
+
+**Recovery:** Keep `config.json.state.json` with the original inputs in the
+Git-ignored local directory. It records IDs and an input fingerprint. Rerun the
+same command to resume recorded resources without republishing or rotating the
+credential. Changed inputs (including group membership in the list), missing
+recorded resources and unrelated name collisions stop the run. This is not a
+transaction: if creation failed before an ID was recorded, inspect the resource
+and resolve the collision before retrying. Do not discard state to force a retry.
+
+**Before first use:** APIM and agents are unchanged. Have the APIM administrator
+verify the printed audience and OAuth caller against the API policy. Add the
+connector to the agent with end-user credentials (`Invoker`), configure agent
+consent bypass, publish and test with a non-maker who has no existing connection.
+See [silent OBO connections](../../docs/silent-obo-connections.md).
+
 ##### PowerShell-only diagnostic (no executable download)
 
 Send just [Test-SearchObo.ps1](./Test-SearchObo.ps1) through an approved channel.
@@ -133,7 +205,7 @@ the script, run the following with the actual **connector**, not agent, display 
 
 For duplicate display names
 substitute `-ConnectorName "shared_..."` for `-DisplayName`. Omit `-BotId` to skip
-the calling agent's consent-bypass check. Sign in **once per run** as an administrator.
+agent consent and Dataverse agent checks. Sign in **once per run** as an administrator.
 The script requests `offline_access` at sign-in and uses the refresh token in memory
 to obtain separate access tokens for PowerApps Service, Dataverse, Power Platform and
 Microsoft Graph as needed. It uses a temporary localhost callback and writes no token
@@ -153,8 +225,25 @@ statuses. If a new connection appears without a prompt and the query succeeds,
 that is evidence of silent creation. Don't delete existing connections to retest.
 `[FAIL]` sets `$LASTEXITCODE` to 1. A terminating error means the check is incomplete.
 Even with exit 0, follow `[CHECK]` items: direct grants don't cover group membership,
-and the stored `isSSOSupported` flag, `Invoker` setting and test-pane binding require
+and the browser cache and test-pane binding require
 [separate verification](../../docs/silent-obo-connections.md#verify).
+
+With `-BotId`, the script reads the agent's `publishedon` timestamp and active
+[agent components](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/botcomponent).
+It recognizes JSON actions and the designer's block-style `InvokeConnectorAction`
+YAML, resolves logical names through [connection references](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/connectionreference),
+and checks only actions matching the selected connector. It reports `Invoker`
+versus maker credentials and any explicit `isSSOSupported` flag on the action.
+No match or missing metadata is inconclusive, not a failed SSO check. Component
+bodies are processed in memory and not printed. A component modified after
+publication is a reason to compare versions, not proof of a runtime difference.
+The script cannot read a published runtime snapshot or the maker's browser
+[stored connector copy](../../docs/silent-obo-connections.md#check-the-stored-connector-copy).
+
+Graph password metadata is checked for current validity and expiry within 30 days.
+No active password is a `[CHECK]`, not proof of an expired connector credential.
+Graph does not identify which password the connector uses. No password values
+or hints are printed.
 
 The script lists the actual connector operations rather than requiring `GET /search`.
 It checks tenant-wide grants for the configured API and delegated scopes. For
@@ -174,21 +263,25 @@ reports a failure and skips Graph checks rather than throwing a conversion error
 
 Use a dedicated single-tenant public client app registration, not the Search
 connector's confidential client. Under Authentication, add the **Mobile and desktop
-applications** platform with redirect URI `http://localhost`. Configure delegated
-**PowerApps Service > User** (Access the PowerApps Service API) and **Microsoft
-Graph > Directory.Read.All** and obtain tenant admin consent. No client secret is
-needed. The operator needs permission to inspect the connector and list environment
-connections as an administrator, and a [role that can read delegated grants](https://learn.microsoft.com/graph/api/serviceprincipal-list-oauth2permissiongrants?view=graph-rest-1.0#permissions).
-App consent alone does not grant those roles.
+applications** platform with redirect URI `http://localhost`. In **Entra ID >
+App registrations > diagnostic app > API permissions > Add a permission**, select
+**Delegated permissions** (not application permissions) and grant tenant admin
+consent. A full run with `-BotId` uses all four rows. No client secret, Search
+query permission or APIM subscription key is needed by the diagnostic app.
 
-Additional delegated permissions for the PowerShell diagnostic, with admin consent:
+| API | Delegated permission | When needed | Signed-in operator access |
+| --- | --- | --- | --- |
+| PowerApps Service | `User` | Always: connector, environment and user connection inventory | Inspect the connector and list environment connections as administrator |
+| Microsoft Graph | `Directory.Read.All` | Always: application, password metadata, service principals and delegated grants | A [role that can read delegated grants](https://learn.microsoft.com/graph/api/serviceprincipal-list-oauth2permissiongrants?view=graph-rest-1.0#permissions) |
+| Dynamics CRM | `user_impersonation` | Solution connectors, environment variables **or** `-BotId` | Dataverse read privileges for relevant records: Connector, User and effective access, environment variable definitions/values, and for `-BotId`, Agent, Agent Component and Connection Reference |
+| Power Platform API | `CopilotStudio.AdminActions.Invoke` | `-BotId`: read connector consent bypass | Active Power Platform Administrator, AI Administrator or Global Administrator role |
 
-- **Dynamics CRM > user_impersonation** for solution connectors or variable references.
-  The operator needs access to the environment, variable definitions and values,
-  user records and effective connector permissions.
-- **Power Platform API > CopilotStudio.AdminActions.Invoke** only for `-BotId`.
-  The operator must be a Power Platform Administrator, AI Administrator or Global
-  Administrator. The script reads the setting only; it never changes consent.
+**Agent HTTP 403:** Check the diagnostic app's delegated Power Platform API
+permission and admin consent, activate the operator's role if eligible through
+PIM, verify the bot and environment IDs, then sign in again. App consent does
+not grant the operator a role. A 403 means **unknown**, not disabled. The
+Dataverse and Graph checks run independently of this result. The diagnostic
+never changes consent or the agent.
 
 ##### Standalone Windows x64 diagnostic
 
