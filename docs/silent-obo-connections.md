@@ -145,6 +145,80 @@ Expected for every OBO connector: `true`. A copy taken before the conversion sho
 and a `changedTime` equal to the connector's creation time. The browser cache is filled from
 the server, so this shows the server's copy; deleting it changes nothing.
 
+### Monitor silent first use for a Search connector
+
+Use the standalone [PowerShell diagnostic](../src/FoundryCopilotA2A.Cli/Test-SearchObo.ps1)
+with the [diagnostic app permissions](../src/FoundryCopilotA2A.Cli/README.md#one-time-tenant-setup).
+This test is for **one Search task in the Copilot Studio test pane** (`pva-studio`).
+It works with an existing or newly published connector. Use its exact resource
+name, not a display name shared by multiple deployments.
+
+1. Export the calling agent YAML from the same environment. Use the designer
+   export with `components`, `connectionReferences` and `connectorDefinitions`.
+   Pick a non-maker who has no connection to this connector. Never delete a
+   working connection to prepare the test.
+2. Start the diagnostic as an administrator. Choose a **new** snapshot path
+   in a private directory outside source control. The test user must be able
+   to provide the completed snapshot within the observation window.
+
+```powershell
+$test = @{
+    TenantId      = '<tenant-guid>'
+    AdminClientId = '<diagnostic-public-client-guid>'
+    EnvironmentId = '<environment-guid>'
+    UserId        = '<test-user-entra-object-guid>'
+    BotId         = '<dataverse-bot-guid>'
+    ConnectorName = 'shared_<exact-resource-name>'
+    AgentYamlPath = '.\agent.yml'
+    SnapshotPath  = '.\dialog.json'
+}
+.\Test-SearchObo.ps1 @test -WatchFirstUse -TimeoutSeconds 300 |
+    Tee-Object -FilePath .\first-use-report.txt
+```
+
+3. Wait for `[WAIT]`. In a fresh test-pane conversation, the test user asks
+   **one** question known to return documents. Do not click Create, Allow or
+   Retry, or create a connection elsewhere. On either a prompt or an answer,
+   use **More > Save snapshot**. Extract the original `dialog.json` and move
+   the complete file into the specified location before timeout.
+4. Review the report. A positive first-use result needs an empty baseline, one
+   new user-owned `Connected` record during the window, and matching completed
+   Search task steps with nonempty results and no recognized card. A connection
+   manager card followed by a successful manual retry **still fails**. A missing
+   snapshot or existing connection is inconclusive, not a pass. The test cannot
+   detect manual creation outside the captured conversation or prove which
+   connection ID the service used.
+
+For historical analysis, omit `-WatchFirstUse` and use an existing snapshot.
+Add `-CheckSignInLogs` for optional Graph beta correlation (rerun after log
+ingestion). Historical results cannot prove the zero-connection baseline.
+Keep exports and snapshots private: they can include user IDs, prompts and
+entire returned documents. Only summary evidence belongs in shared reports.
+
+### Interpreting Entra sign-ins
+
+With `-CheckSignInLogs`, compare these non-interactive application/resource
+pairs against the working reference:
+
+1. Copilot Studio (Power Virtual Agents) -> Power Platform API
+2. Power Platform Connector Management Service -> Azure API Connections
+3. Azure API Connections -> the selected connector's OAuth app
+4. Connector OAuth app -> the configured backend API
+
+`[PASS]` means at least one successful sign-in for that pair. `[MISS]` means
+no matching event was visible, not that Entra rejected the request. `[CHECK]`
+indicates unavailable evidence or no confirmed success; inspect the event codes
+and Conditional Access results. The first missing step is a starting point,
+not a root cause. Caching, aggregation and ingestion delays can hide events.
+
+The assessment requires all four successful steps in order in one session
+(equal timestamps are allowed). It separately checks whether an interactive
+connector-to-API sign-in was followed by a successful non-interactive sign-in
+for that pair in the same session. A retry can therefore explain step 4 even
+when steps 2 and 3 are missing. Neither pattern proves who created a connection.
+Use the snapshot and connection baseline for that; log findings do not change
+the first-use verdict or exit code.
+
 ### Check the user's connections
 
 The test user must not have had connections before the test. After one question, both

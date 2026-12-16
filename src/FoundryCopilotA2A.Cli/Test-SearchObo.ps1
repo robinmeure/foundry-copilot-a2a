@@ -70,6 +70,26 @@ Checks recognized connector actions for Invoker and explicit isSSOSupported flag
 Publication dates are not a published-content comparison. The browser cache and
 per-user channel binding still require manual verification. Omit to skip agent reads.
 
+.PARAMETER AgentYamlPath
+UTF-8 Copilot Studio agent export. Requires -BotId. Checks the task action,
+connection reference, connector resource, Invoker and stored SSO flag.
+
+.PARAMETER SnapshotPath
+UTF-8 dialog.json from a single pva-studio test. Requires -AgentYamlPath.
+For -WatchFirstUse specify a new path and save the snapshot there during the test.
+
+.PARAMETER WatchFirstUse
+Monitor a user with no existing connection. Wait for the prompt before asking
+one question. Do not create a connection or click Retry. Requires -SnapshotPath.
+
+.PARAMETER TimeoutSeconds
+First-use observation window, 10-900 seconds (default 120).
+
+.PARAMETER CheckSignInLogs
+Read interactive and non-interactive Graph beta sign-ins around the snapshot or
+live test. Compare the silent OBO chain with interactive fallback. Requires
+delegated AuditLog.Read.All and sign-in log reader rights. Advisory only.
+
 .INPUTS
 None. The script does not accept pipeline input. Supply parameters by name or splat
 a hashtable. Interactive browser sign-in is required.
@@ -88,6 +108,7 @@ sign-in instructions use the information stream. The script has no output parame
 and does not write a report file by default. After a completed run, inspect $LASTEXITCODE:
   0  No automated failures. Review any [CHECK] lines before drawing conclusions.
   1  At least one [FAIL] line was reported.
+  2  Requested first-use test was inconclusive (no automated failures).
 A terminating error means the report is incomplete. Handle it with try/catch rather
 than relying on a previous value of $LASTEXITCODE.
 
@@ -143,17 +164,30 @@ param(
     [Parameter(Mandatory)][guid]$EnvironmentId,
     [Parameter(Mandatory)][guid]$UserId,
     [guid]$BotId,
+    [string]$AgentYamlPath,
+    [string]$SnapshotPath,
+    [switch]$WatchFirstUse,
+    [ValidateRange(10,900)][int]$TimeoutSeconds = 120,
+    [switch]$CheckSignInLogs,
     [Parameter(Mandatory, ParameterSetName = 'Display')][ValidateNotNullOrEmpty()][string]$DisplayName,
     [Parameter(Mandatory, ParameterSetName = 'Name')][ValidatePattern('^shared_[A-Za-z0-9._-]{1,200}$')][string]$ConnectorName
 )
 
 $ErrorActionPreference = 'Stop'
+if ($AgentYamlPath -and -not $BotId) { throw '-AgentYamlPath requires -BotId.' }
+if ($SnapshotPath -and -not $AgentYamlPath) { throw '-SnapshotPath requires -AgentYamlPath.' }
+if (($WatchFirstUse -or $CheckSignInLogs) -and -not $SnapshotPath) { throw 'Specify -SnapshotPath for runtime checks.' }
+if ($WatchFirstUse -and (Test-Path -LiteralPath $SnapshotPath)) { throw 'Use a new snapshot path for each first-use test.' }
+$evidence = @{ Verified = $false }
 $authority = "https://login.microsoftonline.com/$TenantId/oauth2/v2.0"
 $powerAppsRoot = 'https://api.powerapps.com/providers/Microsoft.PowerApps'
 $graphRoot = 'https://graph.microsoft.com/v1.0'
 $environmentFilter = [uri]::EscapeDataString("environment eq '$EnvironmentId'")
 $connectorQuery = "?api-version=2016-11-01&`$filter=$environmentFilter"
 $azureApiConnectionsId = 'fe053c5f-3692-4f14-aef2-ee34fc081cae'
+$copilotStudioId = '96ff4394-9197-43aa-b393-6a41652e21f8'
+$powerPlatformApiId = '8578e004-a5c6-46e7-913e-12f58912df43'
+$connectorManagementId = '59534ab2-0027-4a45-b9ec-61d1b6b871c9'
 $affectedUserId = $UserId.ToString()
 
 $runTimer = [Diagnostics.Stopwatch]::StartNew()
@@ -521,6 +555,7 @@ function Test-DelegatedConsent($Application, $ClientSp, [string]$Resource, [stri
         return
     }
     if (-not $apiSp.id) { throw 'Missing Search API service principal ID.' }
+    $evidence.ResourceAppId = $apiSp.appId
     if ($null -ne $apiSp.accountEnabled) { Write-Check $apiSp.accountEnabled 'Downstream API service principal enabled' }
     if (-not $permissions.Count -or $permissions -contains '.default') {
         $required = $Application.requiredResourceAccess | Where-Object { $_.resourceAppId -eq $apiSp.appId }
@@ -646,13 +681,17 @@ function Test-ConnectorAccess($Connector, [string]$DataverseRoot) {
     else { '[CHECK] No direct grant found. Check group or inherited access to this connector.' }
 }
 
-function Write-UserConnectionReport([string]$Name) {
+function Get-UserConnection([string]$Name) {
     $url = "$powerAppsRoot/scopes/admin/environments/$EnvironmentId/connections?api-version=2016-11-01"
-    $connections = @(Get-ApiCollection -Url $url -Service PowerApps -Label 'user connections' |
+    Get-ApiCollection -Url $url -Service PowerApps -Label 'user connections' |
         Where-Object {
             $_.properties.createdBy.id -eq $affectedUserId -and
             ([string]$_.properties.apiId).Split('/')[-1] -eq $Name
-        })
+        }
+}
+
+function Write-UserConnectionReport([string]$Name) {
+    $connections = @(Get-UserConnection $Name)
     if (-not $connections.Count) { '[INFO] No matching user connection found.' }
     "[INFO] Found $($connections.Count) matching user connection(s)."
     if ($connections.Count -gt 1) {
@@ -685,7 +724,7 @@ function Get-ComponentAction([string]$Text) {
     # Only recognize the designer's block format. Never borrow a mode from another action.
     $lines = $Text -split '\r?\n'
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -notmatch '^(\s*)(?:- )?kind:\s*InvokeConnectorAction\s*$') { continue }
+        if ($lines[$i] -notmatch '^(\s*)(?:- )?kind:\s*InvokeConnector(?:Task)?Action\s*$') { continue }
         $indent = $lines[$i].IndexOf('kind:')
         $action = @{ connectionProperties = @{} }
         $inProperties = $false
@@ -763,6 +802,250 @@ function Test-AgentReference([guid]$AgentId, $Connector, [string]$Root) {
     catch [InvalidOperationException] { "[CHECK] Agent reference checks incomplete. $($_.Exception.Message) Verify Dataverse read privileges on Agent, Agent Component and Connection Reference." }
 }
 
+# Read only plain scalar fields in the designer export, not arbitrary YAML.
+function Get-ExportField([string]$Block, [string]$Field) {
+    $values = [regex]::Matches($Block, "(?m)^ *(?:- )?${Field}: +['`"]?([a-zA-Z0-9_./-]+)['`"]? *\r?$")
+    if ($values.Count -eq 1) { $values[0].Groups[1].Value }
+}
+
+function Test-AgentExport($Connector) {
+    $yaml = (Get-Content -LiteralPath $AgentYamlPath -Raw -Encoding UTF8).TrimStart([char]0x200b)
+    if ((Get-ExportField $yaml 'cdsBotId') -ne "$BotId") { throw 'Agent YAML bot ID missing or different from -BotId.' }
+    $sections = [regex]::Split($yaml, '(?m)^(?:components|connectionReferences|connectorDefinitions):\s*$')
+    if ($sections.Count -lt 4) { throw 'Expected components, connectionReferences and connectorDefinitions in the agent export.' }
+    $refs = @{}
+    foreach ($block in ($sections[2] -split '(?m)(?=^  - )')) {
+        $name = Get-ExportField $block 'connectionReferenceLogicalName'
+        if ($name -and (Get-ExportField $block 'connectorId') -eq "/providers/Microsoft.PowerApps/apis/$($Connector.Name)") {
+            $refs[$name] = $true
+        }
+    }
+    $evidence.Tasks = @()
+    foreach ($block in ($sections[1] -split '(?m)(?=^  - )')) {
+        $schema = Get-ExportField $block 'schemaName'
+        if (-not $schema -or $block -notmatch '(?m)^ +kind: InvokeConnectorTaskAction\s*$') { continue }
+        $reference = Get-ExportField $block 'connectionReference'
+        if (-not $reference -or -not $refs.ContainsKey($reference)) { continue }
+        $evidence.Tasks += $schema
+        Write-Check ((Get-ExportField $block 'mode') -eq 'Invoker') 'Exported task uses Invoker'
+    }
+    Write-Check ($evidence.Tasks.Count -gt 0) "Exported task references $($Connector.Name)"
+    $definitions = @($sections[3] -split '(?m)(?=^  - )' | Where-Object {
+        (Get-ExportField $_ 'connectorId') -eq "/providers/Microsoft.PowerApps/apis/$($Connector.Name)"
+    })
+    if ($definitions.Count -eq 1 -and (Get-ExportField $definitions[0] 'isSSOSupported') -in 'true','false') {
+        $evidence.Sso = (Get-ExportField $definitions[0] 'isSSOSupported') -eq 'true'
+        Write-Check $evidence.Sso 'Exported connector definition has isSSOSupported=true'
+    }
+    else { '[CHECK] Cannot determine SSO from this connector definition.' }
+}
+
+function Test-TurnSnapshot {
+    try {
+        $raw = (Get-Content -LiteralPath $SnapshotPath -Encoding UTF8 -Raw).TrimStart([char]0x200b)
+        $snapshot = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+    }
+    catch [ArgumentException] { throw 'Invalid snapshot JSON. Use the original dialog.json, not formatted chat text.' }
+    $events = @($snapshot.activities | Where-Object { $_.channelId -eq 'pva-studio' -and $_.timestamp })
+    $steps = @($events | Where-Object {
+        $_.name -eq 'DynamicPlanStepTriggered' -and $_.value.taskDialogId -in $evidence.Tasks -and
+        $_.recipient.aadObjectId -eq $affectedUserId -and $_.from.id -like "*$BotId*" -and
+        $_.value.stepId -and $_.value.planIdentifier
+    })
+    if (-not $steps.Count) {
+        '[CHECK] No matching test-pane step for this user, bot and exported task.'
+        return
+    }
+    $start = [DateTimeOffset]$steps[0].timestamp
+    $end = [DateTimeOffset]$events[-1].timestamp
+    if ($WatchFirstUse -and ($start -lt $evidence.Start -or $end -gt $evidence.End)) {
+        '[CHECK] Snapshot is outside the observation window.'
+        return
+    }
+    "[INFO] First matching action: $($start.UtcDateTime.ToString('u')); channel pva-studio."
+    $evidence.Anchor = $start
+    $cards = @($events | Where-Object {
+        $_.name -match '^connectors/.*(card|consent|auth)' -or
+        $_.attachments.contentType -match 'microsoft.card.(oauth|signin)' -or
+        $_.attachments.content.actions.type -contains 'Action.Signin'
+    })
+    foreach ($card in $cards) {
+        $kind = if ($card.name -eq 'connectors/connectionManagerCard') { 'Connection manager' } else { 'Connector consent or sign-in' }
+        Write-Check $false "$kind card at $(([DateTimeOffset]$card.timestamp).UtcDateTime.ToString('u')); not silent"
+    }
+    $completed = 0
+    foreach ($step in $steps) {
+        $finished = @($events | Where-Object {
+            $_.name -eq 'DynamicPlanStepFinished' -and $_.value.stepId -eq $step.value.stepId -and
+            $_.recipient.aadObjectId -eq $affectedUserId -and $_.from.id -like "*$BotId*" -and
+            $_.value.planIdentifier -eq $step.value.planIdentifier -and $_.value.taskDialogId -eq $step.value.taskDialogId -and
+            $_.value.state -eq 'completed' -and [DateTimeOffset]$_.timestamp -ge [DateTimeOffset]$step.timestamp
+        })
+        if ($finished.Count -ne 1 -or $finished[0].value.observation.value -isnot [array]) {
+            '[CHECK] No matching completed action with a Search value array.'
+            continue
+        }
+        $count = $finished[0].value.observation.value.Count
+        "[INFO] Search action completed at $(([DateTimeOffset]$finished[0].timestamp).UtcDateTime.ToString('u')); $count document(s)."
+        if ($count -gt 0) { $completed++ }
+        else { '[CHECK] Use a test query known to return documents.' }
+    }
+    $evidence.SilentTurn = -not $cards.Count -and $completed -eq $steps.Count
+    if ($evidence.SilentTurn) { '[INFO] Search completed without a recognized prompt. Snapshot alone cannot prove first use.' }
+}
+
+function Watch-FirstUse($Connector, [int]$Seconds) {
+    if (-not $evidence.Tasks.Count -or -not $evidence.Sso -or $checks.Failed) {
+        '[CHECK] First-use test skipped: resolve export or configuration checks first.'
+        return
+    }
+    if (@(Get-UserConnection $Connector.Name).Count) {
+        '[CHECK] Existing connection: use another unconnected user. Never delete a connection to retest.'
+        return
+    }
+    $evidence.Start = [DateTimeOffset]::UtcNow
+    $evidence.Anchor = $evidence.Start
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $readSnapshot = $false
+    "[WAIT] Baseline empty at $($evidence.Start.UtcDateTime.ToString('u')). Ask one test-pane question now. Do not click Create or Retry. Save dialog.json to the specified path within $Seconds seconds."
+    do {
+        $rows = @(Get-UserConnection $Connector.Name)
+        $evidence.End = [DateTimeOffset]::UtcNow
+        $connected = $rows.Count -eq 1 -and $rows[0].properties.createdTime -and
+            [DateTimeOffset]$rows[0].properties.createdTime -ge $evidence.Start -and
+            [DateTimeOffset]$rows[0].properties.createdTime -le $evidence.End -and
+            $rows[0].properties.statuses.status -contains 'Connected'
+        if (Test-Path -LiteralPath $SnapshotPath -PathType Leaf) {
+            if (-not $readSnapshot) {
+                Test-TurnSnapshot
+                $readSnapshot = $true
+            }
+            if ($connected -or -not $evidence.SilentTurn) { break }
+        }
+        Start-Sleep -Seconds 3
+    } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
+    if (-not $readSnapshot) { '[CHECK] No snapshot supplied during the observation window.' }
+    if ($connected) { '[INFO] One new connected user-owned connection observed.' }
+    elseif ($evidence.SilentTurn) { Write-Check $false 'No unique new Connected user connection verified during the test.' }
+    else { '[CHECK] No unique new Connected user connection verified.' }
+    if ($connected -and $evidence.SilentTurn) {
+        $evidence.Verified = $true
+        Write-Check $true 'Silent first-use evidence: new user connection, completed Search results and no recognized prompt.'
+    }
+}
+
+function Test-SignInSuccess($EventRecord) {
+    "$($EventRecord.status.errorCode)" -eq '0' -and $EventRecord.conditionalAccessStatus -ne 'failure'
+}
+
+function Write-SignInChain($Settings, $Logs) {
+    $client = "$($Settings.ClientId)"
+    $api = $evidence.ResourceAppId
+    $steps = @(
+        @{ Label = 'Copilot Studio -> Power Platform API'; App = $copilotStudioId; Resource = $powerPlatformApiId }
+        @{ Label = 'Connector Management -> Azure API Connections'; App = $connectorManagementId; Resource = $azureApiConnectionsId }
+        @{ Label = 'Azure API Connections -> Connector OAuth app'; App = $azureApiConnectionsId; Resource = $client }
+        @{ Label = 'Connector OAuth app -> Backend API'; App = $client; Resource = $api }
+    )
+    $firstGap = $null
+    $sessions = @{}
+    "`nSilent OBO authentication chain (non-interactive)"
+    foreach ($step in $steps) {
+        if (-not $Logs.ContainsKey('nonInteractiveUser') -or -not $step.Resource) {
+            "[CHECK] $($step.Label): logs or resource ID unavailable"
+            continue
+        }
+        $matchesForStep = @($Logs.nonInteractiveUser | Where-Object {
+            $_.appId -eq $step.App -and $_.resourceId -eq $step.Resource
+        })
+        $successes = @($matchesForStep | Where-Object { Test-SignInSuccess $_ })
+        if (-not $matchesForStep.Count) {
+            "[MISS] $($step.Label)"
+            if (-not $firstGap) { $firstGap = $step.Label }
+        }
+        elseif (-not $successes.Count) { "[CHECK] $($step.Label): no confirmed success" }
+        else { "[PASS] $($step.Label)" }
+
+        # Keep the earliest viable event per session. Graph can report adjacent hops in the same second.
+        $next = @{}
+        foreach ($eventRecord in $successes) {
+            $id = $eventRecord.sessionId
+            if (-not $id -or -not $eventRecord.createdDateTime) { continue }
+            $time = [DateTimeOffset]$eventRecord.createdDateTime
+            if ($step -ne $steps[0] -and (-not $sessions.ContainsKey($id) -or $sessions[$id] -gt $time)) { continue }
+            if (-not $next.ContainsKey($id) -or $next[$id] -gt $time) { $next[$id] = $time }
+        }
+        $sessions = $next
+    }
+
+    "`nInteractive fallback"
+    $fallback = 'Inconclusive'
+    if ($api -and $Logs.ContainsKey('interactiveUser')) {
+        $interactive = @($Logs.interactiveUser | Where-Object { $_.appId -eq $client -and $_.resourceId -eq $api })
+        $signIns = @($interactive | Where-Object { Test-SignInSuccess $_ })
+        if (-not $interactive.Count) {
+            '[MISS] Interactive connector authentication'
+            $fallback = 'Not observed'
+        }
+        elseif (-not $signIns.Count) { '[CHECK] Interactive connector authentication: no confirmed success' }
+        else {
+            '[PASS] Interactive connector authentication'
+            foreach ($signIn in $signIns) {
+                if (-not $signIn.sessionId -or -not $signIn.createdDateTime) { continue }
+                if ($Logs.nonInteractiveUser | Where-Object {
+                    $_.appId -eq $client -and $_.resourceId -eq $api -and $_.sessionId -eq $signIn.sessionId -and
+                    $_.createdDateTime -and [DateTimeOffset]$_.createdDateTime -ge [DateTimeOffset]$signIn.createdDateTime -and
+                    (Test-SignInSuccess $_)
+                }) { $fallback = 'Interactive then backend authentication in one session'; break }
+            }
+        }
+    }
+    else { '[CHECK] Interactive logs or backend resource ID unavailable' }
+
+    $chain = if (-not $api -or -not $Logs.ContainsKey('nonInteractiveUser')) { 'Inconclusive' }
+        elseif ($sessions.Count) { 'All four hops observed in order in one session' }
+        else { 'No complete single-session sequence confirmed' }
+    "`nAssessment (sign-ins alone cannot prove connection creation)"
+    "  Non-interactive chain : $chain"
+    "  Interactive fallback  : $fallback"
+    if ($firstGap) { "  First missing step    : $firstGap" }
+    '[INFO] Missing events can reflect caching, aggregation or ingestion delays. Recheck after ingestion.'
+}
+
+function Write-SignInReport($Settings) {
+    if (-not $evidence.Anchor -or -not $tokens.Graph) { '[CHECK] No matching runtime time or Graph access for sign-in correlation.'; return }
+    $from = $evidence.Anchor.UtcDateTime.AddMinutes(-5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $until = $evidence.Anchor.UtcDateTime.AddMinutes(5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    "[INFO] Entra correlation window $from to $until. Events can arrive late; timing alone does not establish cause."
+    $logs = @{}
+    foreach ($type in 'nonInteractiveUser','interactiveUser') {
+        $filter = [uri]::EscapeDataString("userId eq '$affectedUserId' and createdDateTime ge $from and createdDateTime le $until and signInEventTypes/any(t: t eq '$type')")
+        $url = "https://graph.microsoft.com/beta/auditLogs/signIns?`$filter=$filter"
+        try {
+            $logs[$type] = @(Get-ApiCollection -Url $url -Service Graph -Label 'sign-in logs')
+            $events = @($logs[$type] | Where-Object {
+                $_.appId -in "$($Settings.ClientId)",$azureApiConnectionsId -or $_.resourceId -in "$($Settings.ClientId)",$azureApiConnectionsId -or
+                    ($_.appId -eq $copilotStudioId -and $_.resourceId -eq $powerPlatformApiId) -or
+                    ($evidence.ResourceAppId -and $_.resourceId -eq $evidence.ResourceAppId)
+            })
+            if (-not $events.Count) { "[CHECK] No matching $type events visible. Recheck after log ingestion." }
+            foreach ($signIn in ($events | Sort-Object createdDateTime)) {
+                $level = if (Test-SignInSuccess $signIn) { 'INFO' } else { 'CHECK' }
+                $app = if ($signIn.appId -eq $azureApiConnectionsId) { 'Azure API Connections' }
+                    elseif ($signIn.appId -eq $copilotStudioId) { 'Copilot Studio' }
+                    elseif ($signIn.appId -eq $connectorManagementId) { 'Connector Management' }
+                    elseif ($signIn.appId -eq "$($Settings.ClientId)") { 'Connector OAuth client' }
+                    else { 'Related resource' }
+                $policies = if ($null -eq $signIn.appliedConditionalAccessPolicies) { 'unavailable' } else { $signIn.appliedConditionalAccessPolicies.Count }
+                $stamp = if ($signIn.createdDateTime) { ([DateTimeOffset]$signIn.createdDateTime).UtcDateTime.ToString('u') } else { 'time unavailable' }
+                "[$level] $type $stamp $app code=$($signIn.status.errorCode) ConditionalAccess=$($signIn.conditionalAccessStatus) appliedPolicies=$policies credential=$($signIn.clientCredentialType)"
+            }
+        }
+        catch [InvalidOperationException] { "[CHECK] $type logs unavailable. Verify AuditLog.Read.All, Reports Reader and licensing. $($_.Exception.Message)" }
+    }
+    Write-SignInChain $Settings $logs
+}
+
 function Test-AgentConsent([guid]$AgentId) {
     try {
         $tokens.Agent = Get-ResourceToken 'https://api.powerplatform.com' 'copilotstudio.adminactions.invoke'
@@ -800,10 +1083,14 @@ try {
         Test-AgentReference -AgentId $BotId -Connector $connector -Root $dataverseRoot
     }
     else { '[CHECK] Supply -BotId to check agent connector consent bypass and Invoker.' }
-    '[CHECK] Verify the browser-stored isSSOSupported=true and the affected user''s test-pane (pva-studio) binding.'
+    if ($AgentYamlPath) { Test-AgentExport $connector }
+    else { '[CHECK] Verify the browser-stored isSSOSupported=true and the affected user''s test-pane (pva-studio) binding.' }
 
     Write-Stage $stageCount 'Checking Entra application settings and delegated consent'
     Test-EntraConfiguration $settings
+    if ($WatchFirstUse) { Watch-FirstUse $connector $TimeoutSeconds }
+    elseif ($SnapshotPath) { Test-TurnSnapshot }
+    if ($CheckSignInLogs) { Write-SignInReport $settings }
 }
 finally {
     $runTimer.Stop()
@@ -812,4 +1099,5 @@ finally {
 
 "[INFO] Automated checks: $($checks.Passed) passed, $($checks.Failed) failed. Elapsed: $($runTimer.Elapsed.ToString('hh\:mm\:ss')). Review [CHECK] items separately."
 if ($checks.Failed) { exit 1 }
+if ($WatchFirstUse -and -not $evidence.Verified) { exit 2 }
 exit 0

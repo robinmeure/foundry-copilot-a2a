@@ -112,6 +112,123 @@ in the explicitly selected tenant. No client secret or new consent grant is crea
 
 #### Search as a Power Platform knowledge connector (preview)
 
+##### Standalone deployment to an existing agent (PowerShell + az + PAC)
+
+For a Windows operator without this repository or its CLI, distribute
+[Deploy-SearchObo.ps1](./Deploy-SearchObo.ps1), [SearchObo.example.json](./SearchObo.example.json)
+and a trusted, secretless enhanced Search connector export. Use PowerShell 7.4+,
+Azure CLI and Power Platform CLI with `pac org who --json`, `copilot clone`,
+`push` and `publish` (tested with PAC 2.12.2). No repository build, custom
+executable, SDK or PowerShell modules are required. Use a private local folder
+outside source control: PAC clones agent content and retains rollback files.
+
+This workflow targets a **non-solution environment connector** in the commercial
+cloud and one existing agent with a single connection reference and one
+`InvokeConnectorAction` using `SearchDocuments`, `Invoker` and an explicit
+`connectionProperties.name`. It is not a generic Swagger importer, solution
+deployment or `InvokeConnectorTaskAction` migration.
+
+**Administrator handoff before running the script**
+
+1. Follow [Microsoft's OBO registration instructions](https://learn.microsoft.com/microsoft-copilot-studio/advanced-custom-connector-on-behalf-of).
+   Create two dedicated single-tenant registrations or verify an existing pair.
+   For the API expose enabled delegated `api://<apiClientId>/access_as_user`
+   with admin consent and v2 access tokens. On the connector app request that
+   delegated permission and grant tenant-wide admin consent, not an application role.
+   For existing apps, review **all** requested permissions before granting consent.
+2. On the connector app expose `api://<oauthClientId>/access_as_user`. Set
+   `connectorConsentType` to `Admin` for the Admins-only experiment, `User`
+   for the documented Admins-and-users control. Under **Authorized client
+   applications** authorize Azure API Connections
+   (`fe053c5f-3692-4f14-aef2-ee34fc081cae`) for this exact scope. Create a
+   client password and deliver it securely. Never put credentials in the export,
+   config, command line or transcript. The script checks for a valid password
+   date, not whether a particular password is correct.
+3. For a new identity pair, have the gateway owner back up the policies and
+   authorize the exact new API audience and OAuth caller together, preserving
+   existing pairs, tenant, scope and document ACL checks. For a second OBO hop
+   to Azure AI Search, grant the **API app** delegated Search `user_impersonation`
+   with admin consent, configure federated trust for APIM's managed identity
+   (tenant issuer, identity principal ID as subject, `api://AzureADTokenExchange`
+   audience), and route both SearchDocuments and GetItems exchanges to the API
+   app matching the validated audience. Do not just append two independent
+   allowlists. Verify the policies before acknowledging `-GatewayReady`.
+4. Grant the operator the rights below. Do not assign administrator roles to
+   the end-user test account. Confirm agent connector consent bypass separately;
+   this script **does not change consent**, app registrations, APIM or agent sharing.
+
+| Operator check or write | Access to request if blocked |
+| --- | --- |
+| Read app, enterprise app, grants and enabled test user | Azure CLI access to Graph and a directory role permitted to read applications, service principals, users and delegated grants |
+| Create or share connector | Environment Maker with connector creation allowed by environment policies; owner/share rights on a reused connector |
+| Read and switch binding | Dataverse organization membership, self privilege lookup, Agent read/write, Agent Component read/write and Connection Reference read/create, plus any required append privileges |
+| Clone, push and publish | PAC signed in as the same operator, Copilot Studio authoring license and Editor on the agent |
+
+**Operator steps**
+
+Copy the sample to `config.json`. Fill in the GUIDs (client IDs for apps,
+object ID for the test user), APIM HTTPS base URL including the API path, and
+the agent's current connector **resource name**, not its display name. Place
+`apiDefinition.json` and `apiProperties.json` in `export` beside the config.
+Use the target gateway's enhanced GET `/search` export, not a production secret
+or a file with environment-variable placeholders. Use a distinct display name
+for each experiment. To reuse an existing connector, add `"connectorName":
+"shared_..."` before starting and skip creation.
+
+```powershell
+$config = '.\config.json'
+$c = Get-Content $config -Raw | ConvertFrom-Json
+az login --tenant $c.tenantId
+pac auth create --environment $c.environmentId
+pac org who
+.\Deploy-SearchObo.ps1 -Config $config
+```
+
+Preview makes authenticated reads only. The deployment plan distinguishes
+existing access, references and bindings from changes and shows whether the
+entire agent would be published. It checks the tenant, PAC environment
+and Dataverse identity, enabled scopes, preauthorization, delegated grant,
+current agent binding, effective agent write access, relevant Dataverse
+privileges and name collisions. Read access cannot prove every write will be
+authorized. On denial, stop and have the indicated owner grant the minimum
+missing rights or take over with the same config. Refresh sign-in after PIM
+activation. There is no automatic elevation.
+
+```powershell
+# Only when connectorName is omitted: confirm creation, then enter the secret.
+.\Deploy-SearchObo.ps1 -Config $config -Apply
+```
+
+Creation stops before sharing or switching. Pin the returned `shared_...` name
+as `connectorName` in the config. Have the administrator add the printed exact
+callback as a **Web** redirect on the connector OAuth app. If the run stops
+after creation, look up the resource in Power Apps and verify its identity;
+do not create another connector. A reused connector is never republished and
+does not require entering a password.
+
+```powershell
+# Check the pinned resource and callback. Review every planned change.
+.\Deploy-SearchObo.ps1 -Config $config -Apply -GatewayReady -WhatIf
+# Grant direct CanView if needed, create the reference if missing and push the draft.
+.\Deploy-SearchObo.ps1 -Config $config -Apply -GatewayReady
+# Review the entire draft first. This publishes ALL pending changes to the agent.
+.\Deploy-SearchObo.ps1 -Config $config -Apply -GatewayReady -Publish
+```
+
+All writes require `-Apply` and prompt for confirmation by default. The
+script does not create a user connection. Verify silent creation separately
+using the [first-use procedure](../../docs/silent-obo-connections.md#monitor-silent-first-use-for-a-search-connector).
+For an A/B comparison record the exact connector, consent type and channel,
+and use a test account without a prior connection for each trial.
+
+**Partial failure:** Completed changes persist. Check Power Apps and the agent
+draft before retrying. With the same pinned configuration the script checks
+existing direct rights, reference and binding before writing. If PAC reports a
+publish error, check `publishedon` before republishing. To revert the binding,
+review the two saved originals beside the cloned project, restore the reference
+file and original topic in a fresh clone after checking for concurrent edits,
+then push and publish with PAC. This does not revoke access or remove resources.
+
 ##### Provision from PowerShell using an existing enhanced export
 
 Use a managed Windows machine with the .NET 10 SDK (or compatible SDK and
@@ -223,14 +340,15 @@ Run once before and once after the affected non-maker asks a question in the tes
 pane, **without clicking Create**. Compare the user connection timestamps and
 statuses. If a new connection appears without a prompt and the query succeeds,
 that is evidence of silent creation. Don't delete existing connections to retest.
-`[FAIL]` sets `$LASTEXITCODE` to 1. A terminating error means the check is incomplete.
+`[FAIL]` sets `$LASTEXITCODE` to 1. An inconclusive `-WatchFirstUse` with no
+failures exits 2. A terminating error means the check is incomplete.
 Even with exit 0, follow `[CHECK]` items: direct grants don't cover group membership,
 and the browser cache and test-pane binding require
 [separate verification](../../docs/silent-obo-connections.md#verify).
 
 With `-BotId`, the script reads the agent's `publishedon` timestamp and active
 [agent components](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/botcomponent).
-It recognizes JSON actions and the designer's block-style `InvokeConnectorAction`
+It recognizes JSON actions and the designer's block-style `InvokeConnectorAction` and `InvokeConnectorTaskAction`
 YAML, resolves logical names through [connection references](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/connectionreference),
 and checks only actions matching the selected connector. It reports `Invoker`
 versus maker credentials and any explicit `isSSOSupported` flag on the action.
@@ -259,6 +377,27 @@ current Dataverse values; resave the connector after changing one to update the
 runtime configuration. If the client ID cannot be resolved to a GUID, the script
 reports a failure and skips Graph checks rather than throwing a conversion error.
 
+##### Optional runtime evidence
+
+See the [first-use procedure and PowerShell example](../../docs/silent-obo-connections.md#monitor-silent-first-use-for-a-search-connector).
+`-AgentYamlPath` with `-BotId` checks the exported task against the selected
+connector and reads its definition-level SSO flag. The reader targets the
+designer's plain block format, not arbitrary YAML. `-SnapshotPath` adds local
+analysis of the original test-pane `dialog.json` for that bot, user and task.
+`-WatchFirstUse` polls every three seconds for up to `-TimeoutSeconds` (default
+120). These options extend the regular signed-in diagnostic; no export, query
+or document content is uploaded. A successful snapshot alone does not prove
+automatic creation.
+
+`-CheckSignInLogs` queries [Microsoft Graph beta sign-ins](https://learn.microsoft.com/graph/api/signin-list?view=graph-rest-beta)
+for the affected user within five minutes either side of the first matched
+action (or live test start). It checks interactive and non-interactive events
+for the [silent OBO chain and interactive fallback](../../docs/silent-obo-connections.md#interpreting-entra-sign-ins).
+Results include UTC times, credential types, error codes and Conditional Access
+status where available. Session IDs are compared in memory, never printed.
+Events can be delayed, aggregated or outside retention. Missing events and
+unavailable policy details are not evidence of successful authentication.
+
 ##### One-time tenant setup
 
 Use a dedicated single-tenant public client app registration, not the Search
@@ -266,7 +405,8 @@ connector's confidential client. Under Authentication, add the **Mobile and desk
 applications** platform with redirect URI `http://localhost`. In **Entra ID >
 App registrations > diagnostic app > API permissions > Add a permission**, select
 **Delegated permissions** (not application permissions) and grant tenant admin
-consent. A full run with `-BotId` uses all four rows. No client secret, Search
+consent. A run with `-BotId` uses the first four rows; the last two apply only
+to optional sign-in diagnostics. No client secret, Search
 query permission or APIM subscription key is needed by the diagnostic app.
 
 | API | Delegated permission | When needed | Signed-in operator access |
@@ -275,6 +415,8 @@ query permission or APIM subscription key is needed by the diagnostic app.
 | Microsoft Graph | `Directory.Read.All` | Always: application, password metadata, service principals and delegated grants | A [role that can read delegated grants](https://learn.microsoft.com/graph/api/serviceprincipal-list-oauth2permissiongrants?view=graph-rest-1.0#permissions) |
 | Dynamics CRM | `user_impersonation` | Solution connectors, environment variables **or** `-BotId` | Dataverse read privileges for relevant records: Connector, User and effective access, environment variable definitions/values, and for `-BotId`, Agent, Agent Component and Connection Reference |
 | Power Platform API | `CopilotStudio.AdminActions.Invoke` | `-BotId`: read connector consent bypass | Active Power Platform Administrator, AI Administrator or Global Administrator role |
+| Microsoft Graph | `AuditLog.Read.All` | Only for `-CheckSignInLogs` | Reports Reader or another supported role and appropriate Entra licensing |
+| Microsoft Graph | `Policy.Read.ConditionalAccess` or `Policy.Read.All` | Optional: applied policy counts in sign-in events | Security Reader or another supported Conditional Access reader role |
 
 **Agent HTTP 403:** Check the diagnostic app's delegated Power Platform API
 permission and admin consent, activate the operator's role if eligible through

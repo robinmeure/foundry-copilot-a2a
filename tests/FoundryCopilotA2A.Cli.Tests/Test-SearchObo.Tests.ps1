@@ -24,6 +24,50 @@ Describe 'Standalone Search OBO diagnostic' {
         $componentText = ''
         $passwordDates = @()
         $denyAgent = $false
+        $runtime = @{ polls = 0; simulate = $false; logs = 0; denied = $false }
+        $runtimeArgs = @{ BotId = $bot; AgentYamlPath = "$TestDrive\agent.yml"; SnapshotPath = "$TestDrive\$([guid]::NewGuid()).json" }
+    }
+
+    function New-RuntimeFixture {
+        @"
+entity:
+  cdsBotId: $bot
+components:
+  - kind: DialogComponent
+    schemaName: demo.action.SearchDocuments
+    dialog:
+      action:
+        kind: InvokeConnectorTaskAction
+        connectionReference: docs_ref
+        connectionProperties:
+          mode: Invoker
+        operationId: SearchDocuments
+connectionReferences:
+  - version: 1
+    connectorId: /providers/Microsoft.PowerApps/apis/shared_test
+    connectionReferenceLogicalName: docs_ref
+connectorDefinitions:
+  - connectorId: /providers/Microsoft.PowerApps/apis/shared_test2
+    isSSOSupported: false
+  - connectorId: /providers/Microsoft.PowerApps/apis/shared_test
+    isSSOSupported: true
+"@ | Set-Content -LiteralPath $runtimeArgs.AgentYamlPath -Encoding UTF8
+    }
+
+    function New-TurnFixture([switch]$Prompt) {
+        $time = [DateTimeOffset]::UtcNow.ToString('o')
+        $activities = foreach ($name in 'DynamicPlanStepTriggered','connectors/connectionManagerCard','DynamicPlanStepFinished') {
+            if (-not $Prompt -and $name -like 'connectors/*') { continue }
+            @{
+                timestamp = $time; channelId = 'pva-studio'; name = $name
+                from = @{ id = "bot-$bot" }; recipient = @{ aadObjectId = "$($options.UserId)" }
+                value = @{
+                    planIdentifier = 'plan'; stepId = 'step'; taskDialogId = 'demo.action.SearchDocuments'
+                    state = 'completed'; observation = @{ value = @(@{ content = 'private document' }) }
+                }
+            }
+        }
+        @{ activities = $activities } | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $runtimeArgs.SnapshotPath -Encoding UTF8
     }
 
     # Simulate a browser returning to the real loopback listener. No external requests.
@@ -124,9 +168,31 @@ Describe 'Standalone Search OBO diagnostic' {
                 return @{ value = @(@{ id = 'resource' }) }
             }
             "/providers/Microsoft.PowerApps/scopes/admin/environments/$($options.EnvironmentId)/connections" {
+                $runtime.polls++
+                if ($runtime.simulate -and $runtime.polls -eq 3) {
+                    New-TurnFixture
+                    return @{ value = @(@{ properties = @{
+                        createdBy = @{ id = "$($options.UserId)" }; apiId = '/apis/shared_test'
+                        createdTime = [DateTimeOffset]::UtcNow.ToString('o'); statuses = @(@{ status = 'Connected' })
+                    } }) }
+                }
                 return @{ nextLink = $nextPage; value = @(
                     @{ properties = @{ createdBy = @{ id = 'maker' }; apiId = '/apis/shared_test'; createdTime = 'wrong-user' } }
                     @{ properties = @{ createdBy = @{ id = "$($options.UserId)" }; apiId = '/apis/shared_test2'; createdTime = 'wrong-version' } }
+                ) }
+            }
+            '/beta/auditLogs/signIns' {
+                $runtime.logs++
+                if ($runtime.denied) { throw 'private error' }
+                $query = [uri]::UnescapeDataString($Uri.Query)
+                if ($query -notlike "*userId eq '$($options.UserId)'*" -or $query -notmatch 'createdDateTime ge .*createdDateTime le .*signInEventTypes/any') { throw 'Missing filter' }
+                if ($runtime.events) {
+                    if ($query -match "'nonInteractiveUser'") { return @{ value = $runtime.events } }
+                    return @{ value = @($runtime.interactive) }
+                }
+                return @{ value = @(
+                    @{ appId = "$connectorClient"; status = @{ errorCode = 53003 }; conditionalAccessStatus = 'failure' }
+                    @{ appId = 'unrelated'; status = @{ errorCode = 99999 } }
                 ) }
             }
             '/next' {
@@ -160,6 +226,88 @@ Describe 'Standalone Search OBO diagnostic' {
             }
             default { throw "Unexpected endpoint: $($Uri.AbsolutePath)" }
         }
+    }
+
+    function New-ChainFixture {
+        New-RuntimeFixture
+        New-TurnFixture
+        $runtime.interactive = @()
+        $runtime.events = @(
+            @{ appId = '96ff4394-9197-43aa-b393-6a41652e21f8'; resourceId = '8578e004-a5c6-46e7-913e-12f58912df43' }
+            @{ appId = '59534ab2-0027-4a45-b9ec-61d1b6b871c9'; resourceId = 'fe053c5f-3692-4f14-aef2-ee34fc081cae' }
+            @{ appId = 'fe053c5f-3692-4f14-aef2-ee34fc081cae'; resourceId = "$connectorClient" }
+            @{ appId = "$connectorClient"; resourceId = "$apiClient" }
+        )
+        foreach ($row in $runtime.events) {
+            $row.status = @{ errorCode = 0 }
+            $row.sessionId = 'private-session'
+            $row.createdDateTime = '2026-12-16T13:49:03Z'
+        }
+    }
+
+    It 'requires ordered successes in the same session even when every pair is present' {
+        $consent = 'AllPrincipals'
+        New-ChainFixture
+        $report = (& $diagnostic @options @runtimeArgs -CheckSignInLogs) -join "`n"
+        $report | Should Match 'All four hops observed'
+        $report | Should Not Match 'private-session|First missing step'
+        $runtime.events[2].sessionId = 'other'
+        (& $diagnostic @options @runtimeArgs -CheckSignInLogs) -join "`n" | Should Match 'No complete single-session'
+        $runtime.events[2].sessionId = 'private-session'
+        $runtime.events[2].createdDateTime = '2026-12-16T13:49:01Z'
+        (& $diagnostic @options @runtimeArgs -CheckSignInLogs) -join "`n" | Should Match 'No complete single-session'
+    }
+
+    It 'distinguishes interactive fallback from an unrelated management request and a rejected hop' {
+        $consent = 'AllPrincipals'
+        New-ChainFixture
+        $runtime.events[1].resourceId = 'other'
+        $runtime.events[2].conditionalAccessStatus = 'failure'
+        $runtime.interactive = @($runtime.events[3].Clone())
+        $runtime.interactive[0].createdDateTime = '2026-12-16T13:49:02Z'
+        $report = (& $diagnostic @options @runtimeArgs -CheckSignInLogs) -join "`n"
+        $report | Should Match 'First missing step\s+: Connector Management'
+        $report | Should Match '\[CHECK\] Azure API Connections -> Connector OAuth app'
+        $report | Should Match 'Interactive then backend authentication in one session'
+        $report | Should Not Match 'All four hops observed'
+    }
+
+    It 'detects a prompt despite successful retry and correlates only relevant sign-ins' {
+        $consent = 'AllPrincipals'
+        New-RuntimeFixture
+        New-TurnFixture -Prompt
+        $report = (& $diagnostic @options @runtimeArgs -CheckSignInLogs) -join "`n"
+        $LASTEXITCODE | Should Be 1
+        $report | Should Match 'Connection manager card'
+        $report | Should Match '1 document'
+        $report | Should Match '53003'
+        $report | Should Not Match '99999|private document|Silent first-use evidence'
+        $runtime.logs | Should Be 2
+    }
+
+    It 'requires fresh connection and unprompted completed turn even when logs are denied' {
+        $consent = 'AllPrincipals'
+        $nextPage = $null
+        New-RuntimeFixture
+        $runtime.simulate = $true
+        $runtime.denied = $true
+        $report = (& $diagnostic @options @runtimeArgs -WatchFirstUse -CheckSignInLogs -TimeoutSeconds 10) -join "`n"
+        $LASTEXITCODE | Should Be 0
+        $report | Should Match '\[PASS\] Silent first-use evidence'
+        $report | Should Match 'logs unavailable'
+        $report | Should Match 'Non-interactive chain\s+: Inconclusive'
+        $report | Should Not Match '\[MISS\]'
+        $report | Should Not Match 'private error|private document'
+    }
+
+    It 'refuses to certify first use for an already connected user' {
+        $consent = 'AllPrincipals'
+        $nextPage = 'https://api.powerapps.com/next'
+        New-RuntimeFixture
+        $report = (& $diagnostic @options @runtimeArgs -WatchFirstUse) -join "`n"
+        $LASTEXITCODE | Should Be 2
+        $report | Should Match 'Existing connection'
+        $report | Should Not Match 'Silent first-use evidence'
     }
 
     It 'checks only the selected action and flags changes after publication despite consent HTTP 403' {

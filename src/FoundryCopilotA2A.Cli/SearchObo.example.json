@@ -1,0 +1,13 @@
+{
+  "tenantId": "<Entra tenant GUID>",
+  "environmentId": "<Power Platform environment GUID>",
+  "botId": "<Dataverse bot GUID>",
+  "testUserId": "<test user's Entra object GUID>",
+  "apiClientId": "<API application client GUID>",
+  "oauthClientId": "<connector application client GUID>",
+  "connectorConsentType": "Admin",
+  "endpoint": "https://gateway.example.org/documents",
+  "exportDirectory": ".\\export",
+  "displayName": "Documents OBO Admin Test",
+  "previousConnectorName": "shared_replace_with_current_resource_name"
+}
